@@ -15,7 +15,7 @@ async function load(){const n=++generation;const u=user;if(!u)return;const admin
   }
   if (!shipment.courier_id) node('small', 'Awaiting courier assignment', card);
   if (role === 'recipient' && shipment.recipient_id === u.id) {
-    parcelInstruction(card, shipment, p?.preferences || '', async instruction => {
+    parcelInstruction(card, shipment, p?.preferences || '', recent, async instruction => {
       if (user?.id !== u.id || generation !== n) return;
       check(await db.from('delivery_requests').insert({shipment_id: shipment.id, instruction}));
       if (user?.id !== u.id || generation !== n) return;
@@ -55,22 +55,28 @@ function showProfileReference(parent, id) {
   };
 }
 
-function parcelInstruction(card, shipment, preference, submit) {
+function parcelInstruction(card, shipment, preference, recent, submit) {
   const form = document.createElement('form');
   card.append(form);
   const label = node('label', 'Instruction for ' + shipment.reference, form);
   const field = node('textarea', '', label);
   field.required = true;
   field.maxLength = 1000;
-  if (preference.trim()) {
-    const reuse = node('button', 'Use my saved preference', form);
+  function draftButton(caption, instruction) {
+    const reuse = node('button', caption, form);
     reuse.type = 'button';
     reuse.className = 'secondary';
     reuse.onclick = () => {
-      field.value = preference;
+      field.value = instruction;
       field.setCustomValidity('');
       field.focus();
     };
+  }
+  if (recent?.status === 'rejected') {
+    draftButton('Revise declined instruction', recent.instruction);
+  }
+  if (preference.trim()) {
+    draftButton('Use my saved preference', preference);
   }
   node('p', 'Review the text before sending. The retailer and assigned courier can see this instruction for this parcel.', form);
   const send = node('button', 'Authorise and send instruction', form);
