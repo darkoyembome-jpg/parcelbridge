@@ -20,5 +20,9 @@ Three isolated Chromium sessions signed in with password authentication against 
 
 Test accounts were pre-confirmed, business memberships were pre-verified, and courier assignment was performed directly on the test shipment. No carrier API was used. All test records were removed.
 
+## Courier decline reasons — 2026-12-09
+
+In separate shopper, retailer and courier Chromium sessions, a rejection with no selected reason left the request pending. The assigned courier chose “Pickup location unavailable” and declined. The shopper and retailer saw the reason after reloading. The shopper revised the instruction and the courier accepted. The acceptance carried no decline reason, and the original decline retained its reason in the request history.
+
 ## Release gates still open
 Real email signup and confirmation, password recovery, session expiry, cross-browser and physical-device tests, retailer and pending-business isolation, anonymous access tests, administrator onboarding, privacy and retention review, German translation, dependency review, and deployment approval. SQL role simulation is not an end-to-end authentication test. No real carrier integration. Do not use customer data.
