@@ -32,7 +32,13 @@ Four separate Chromium sessions used one shopper, one retailer and two pre-verif
 - Each courier saw only its own parcel and instruction. Both accepted. The shopper and retailer saw both decisions after reload. The four accounts signed out and all fixtures were removed.
 - A separate rolled-back database check confirmed the retailer could not replace an assigned courier or choose an unlisted courier. The shopper could not read the courier directory.
 
-The directory projects names and IDs for verified, listed couriers to verified retailer members. New courier listings default to off. Administrator listing controls still need a signed-in MFA browser check.
+The directory projects names and IDs for verified, listed couriers to verified retailer members. New courier listings default to off.
+
+## Administrator verification and courier listing — 2026-12-13
+
+Three independent Chromium sessions used a temporary administrator, a verified retailer and a pending courier. The administrator enrolled a test authenticator, verified the business, then listed and removed it. The courier dashboard became available after verification. The retailer could select the courier only while listed. The administrator signed out, signed in again and verified a fresh code with the existing authenticator. The business list stayed hidden until verification.
+
+A separate rolled-back database check confirmed the administrator directory policy hid the test organization at AAL1 and returned it at AAL2. Test accounts were provisioned directly. Email confirmation and recovery were outside this test.
 
 ## Release gates still open
 Real email signup and confirmation, password recovery, session expiry, cross-browser and physical-device tests, retailer and pending-business isolation, anonymous access tests, administrator onboarding, privacy and retention review, German translation, dependency review, and deployment approval. SQL role simulation is not an end-to-end authentication test. No real carrier integration. Do not use customer data.

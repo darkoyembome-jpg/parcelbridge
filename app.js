@@ -5,16 +5,11 @@ function node(tag,text,parent){const e=document.createElement(tag);e.textContent
 function check(r){if(r.error)throw r.error;return r.data}
 async function action(fn){try{await fn()}catch(e){msg('Request failed. Please check your input or try again.')}}
 function button(parent,text,fn){const b=node('button',text,parent);b.type='button';b.onclick=()=>action(async()=>{b.disabled=true;try{await fn()}finally{b.disabled=false}});return b}
-async function load(){const n=++generation;const u=user;if(!u)return;const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));if(n!==generation||user?.id!==u.id)return;if(admins.length){$('workspace').hidden=true;$('admin').hidden=false;const orgs=check(await db.from('organizations').select('id,name,kind,verified,listed_for_assignment'));if(n!==generation||user?.id!==u.id)return;$('adminOrgs').replaceChildren();if(!orgs.length)node('p','No businesses registered yet.',$('adminOrgs'));const assurance=check(await db.auth.mfa.getAuthenticatorAssuranceLevel());if(n!==generation||user?.id!==u.id)return;renderMfa(assurance,u,n);renderAdminTools(assurance,orgs);if(assurance.currentLevel==='aal2'){const shipments=check(await db.from('shipments').select('id,reference,courier_id').is('courier_id',null));if(n!==generation||user?.id!==u.id)return;const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(shipments.length&&couriers.length)entryForm($('adminTools'),'Assign unassigned shipment',[['id','Shipment',shipments.map(s=>[s.id,s.reference])],['courier_id','Courier',couriers]],async d=>{const rows=check(await db.from('shipments').update({courier_id:d.courier_id}).eq('id',d.id).is('courier_id',null).select('id'));if(rows.length!==1)throw Error('Shipment was not assigned. Refresh and retry.');});}for(const org of orgs){const a=node('article','',$('adminOrgs'));node('strong',org.name+' · '+org.kind,a);node('p',org.verified?'Verified':'Pending',a);if (org.kind === 'courier' && org.verified && assurance.currentLevel === 'aal2') {
-  button(a, org.listed_for_assignment ? 'Remove from retailer choices' : 'List for retailer assignment', async () => {
-    const changed = check(await db.from('organizations')
-      .update({listed_for_assignment: !org.listed_for_assignment})
-      .eq('id', org.id).eq('listed_for_assignment', org.listed_for_assignment).select('id'));
-    msg(changed.length ? 'Courier listing updated.' : 'Listing changed. Check its current status.');
-    await load();
-  });
+async function load(){const n=++generation;const u=user;if(!u)return;const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));if(n!==generation||user?.id!==u.id)return;if (admins.length) {
+  await loadAdmin(u, n);
+  return;
 }
-if(!org.verified&&assurance.currentLevel==='aal2')button(a,'Verify business',async()=>{const rows=check(await db.from('organizations').update({verified:true}).eq('id',org.id).select('id'));msg(rows.length?'Business verified.':'Verification denied.');await load()});}return;}$('admin').hidden=true;const [profile,ships,requests,orgs]=await Promise.all([db.from('profiles').select('*').eq('user_id',u.id).maybeSingle(),db.from('shipments').select('id,recipient_id,retailer_id,courier_id,reference,created_at').order('created_at',{ascending:false}),db.from('delivery_requests').select('id,shipment_id,instruction,status,created_at,decided_at,decline_reason').order('created_at',{ascending:false}),db.from('organizations').select('id,name,kind,verified')]);if(n!==generation||user?.id!==u.id)return;const p=check(profile),s=check(ships),r=check(requests),o=check(orgs);const role=o.length?(o.length===1&&o[0].verified?o[0].kind:'pending'):'recipient';$('workspaceTitle').textContent=({recipient:'Recipient dashboard',retailer:'Retailer dashboard',courier:'Courier dashboard',pending:'Business verification pending'})[role];$('profileCard').hidden=role!=='recipient';$('businessCard').hidden=role==='recipient';$('workspace').hidden=false;$('retailerTools').replaceChildren();let availableCouriers = [];
+$('admin').hidden=true;const [profile,ships,requests,orgs]=await Promise.all([db.from('profiles').select('*').eq('user_id',u.id).maybeSingle(),db.from('shipments').select('id,recipient_id,retailer_id,courier_id,reference,created_at').order('created_at',{ascending:false}),db.from('delivery_requests').select('id,shipment_id,instruction,status,created_at,decided_at,decline_reason').order('created_at',{ascending:false}),db.from('organizations').select('id,name,kind,verified')]);if(n!==generation||user?.id!==u.id)return;const p=check(profile),s=check(ships),r=check(requests),o=check(orgs);const role=o.length?(o.length===1&&o[0].verified?o[0].kind:'pending'):'recipient';$('workspaceTitle').textContent=({recipient:'Recipient dashboard',retailer:'Retailer dashboard',courier:'Courier dashboard',pending:'Business verification pending'})[role];$('profileCard').hidden=role!=='recipient';$('businessCard').hidden=role==='recipient';$('workspace').hidden=false;$('retailerTools').replaceChildren();let availableCouriers = [];
 if (role === 'retailer') {
   const result = await db.from('assignable_couriers').select('id,name').order('name').order('id');
   if (n !== generation || user?.id !== u.id) return;
@@ -233,6 +228,71 @@ function parcelInstruction(card, shipment, preference, recent, submit) {
       }
     });
   };
+}
+
+async function loadAdmin(account, version) {
+  const active = () => generation === version && user?.id === account.id;
+  $('workspace').hidden = true;
+  $('admin').hidden = false;
+  const list = $('adminOrgs');
+  list.replaceChildren();
+  $('adminTools').replaceChildren();
+  $('mfaPanel').replaceChildren();
+  const assurance = check(await db.auth.mfa.getAuthenticatorAssuranceLevel());
+  if (!active()) return;
+  renderMfa(assurance, account, version);
+  if (assurance.currentLevel !== 'aal2') return;
+
+  const [businesses, parcels] = await Promise.all([
+    db.from('organizations').select('id,name,kind,verified,listed_for_assignment').order('name'),
+    db.from('shipments').select('id,reference,courier_id').is('courier_id', null)
+  ]);
+  if (!active()) return;
+  const orgs = check(businesses);
+  const shipments = check(parcels);
+  renderAdminTools(assurance, orgs);
+  const couriers = orgs.filter(org => org.verified && org.kind === 'courier')
+    .map(org => [org.id, org.name]);
+  if (shipments.length && couriers.length) {
+    entryForm($('adminTools'), 'Assign unassigned shipment', [
+      ['id', 'Shipment', shipments.map(parcel => [parcel.id, parcel.reference])],
+      ['courier_id', 'Courier', couriers]
+    ], async data => {
+      const rows = check(await db.from('shipments').update({courier_id: data.courier_id})
+        .eq('id', data.id).is('courier_id', null).select('id'));
+      if (rows.length !== 1) throw Error('Shipment was not assigned.');
+    });
+  }
+  if (!orgs.length) node('p', 'No businesses registered yet.', list);
+  for (const org of orgs) {
+    const card = node('article', '', list);
+    node('strong', org.name + ' · ' + org.kind, card);
+    if (!org.verified) {
+      node('p', 'Pending verification', card);
+      button(card, 'Verify business', async () => {
+        const rows = check(await db.from('organizations').update({verified: true})
+          .eq('id', org.id).eq('verified', false).select('id'));
+        msg(rows.length ? 'Business verified.' : 'Check the current verification status.');
+        await load();
+      });
+      continue;
+    }
+    if (org.kind !== 'courier') {
+      node('p', 'Verified', card);
+      continue;
+    }
+    const listed = org.listed_for_assignment;
+    node('p', listed ? 'Verified · Listed for retailers' : 'Verified · Hidden from retailer choices', card);
+    if (listed) node('small', 'Removing this courier keeps existing parcel assignments in place.', card);
+    const controls = node('div', '', card);
+    button(controls, listed ? 'Remove from retailer choices' : 'List for retailer assignment', async () => {
+      const changed = check(await db.from('organizations')
+        .update({listed_for_assignment: !listed})
+        .eq('id', org.id).eq('verified', true).eq('listed_for_assignment', listed).select('id'));
+      msg(changed.length ? 'Courier listing updated.' : 'Listing changed. Check its current status.');
+      await load();
+    });
+  }
 }
 
 function renderMfa(assurance,u,n){const panel=$('mfaPanel');panel.replaceChildren();if(assurance.currentLevel==='aal2'){node('p','Two-factor authentication active.',panel);return;}node('h2','Administrator security',panel);button(panel,'Set up or verify authenticator',async()=>{const factors=check(await db.auth.mfa.listFactors());if(user?.id!==u.id||generation!==n)return;let factor=factors.totp.find(x=>x.status==='verified');panel.replaceChildren();if(!factor){const enrolled=check(await db.auth.mfa.enroll({factorType:'totp',friendlyName:'ParcelBridge administrator'}));if(user?.id!==u.id||generation!==n)return;factor=enrolled;node('p','Add this setup key manually in your authenticator app. Keep it private.',panel);node('code',enrolled.totp.secret,panel);}const f=document.createElement('form');panel.append(f);const l=node('label','Six-digit authenticator code',f),input=document.createElement('input');input.required=true;input.inputMode='numeric';input.autocomplete='one-time-code';input.pattern='[0-9]{6}';l.append(input);const b=node('button','Verify code',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{if(user?.id!==u.id||generation!==n)return;b.disabled=true;try{check(await db.auth.mfa.challengeAndVerify({factorId:factor.id,code:input.value}));panel.replaceChildren();msg('Two-factor verification completed.');await load()}finally{b.disabled=false}})};});}
