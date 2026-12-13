@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Parcel walkthrough · ParcelBridge</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#122e41;background:#f4f7f6;font:16px/1.55 system-ui,sans-serif}main,header{max-width:740px;margin:auto;padding:20px}header{display:flex;justify-content:space-between;align-items:center}header strong{font-size:23px;letter-spacing:-1px}header span,a{color:#08665d}h1{font-size:clamp(28px,6vw,42px);line-height:1.13;margin:0 0 12px}h2{font-size:22px;margin:0 0 10px}section{background:white;border:1px solid #d5e0dc;border-radius:16px;margin:16px 0;padding:clamp(16px,4vw,27px)}section.summary{background:#123a42;color:white}p{margin:8px 0 14px}label{display:block;font-weight:650}button,select{font:inherit;border-radius:8px;padding:10px 13px}select{display:block;width:100%;margin:6px 0 14px;border:1px solid #80968e;background:white;color:#16372c}button{border:0;background:#106658;color:white;font-weight:650;margin:3px 8px 3px 0;cursor:pointer}button.secondary{color:#193d35;background:#e6eeea}button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #e69224;outline-offset:3px}ol{padding-left:22px}li{margin:6px 0}small{color:#526a62}.summary small{color:#c6e7dc}#status{font-weight:650}button:disabled{opacity:.55}
+</style>
+</head>
+<body><header><strong>Parcel<span>Bridge</span></strong><a href="./index.html">Account workspace</a></header>
+<main><h1>One profile, two couriers</h1><p>Walk through a parcel as the shopper, retailer and courier. All names, locations and fees are fictional. Progress lasts for this page visit.</p>
+<section class="summary"><small>Portable shopper profile · PB-104</small><h2 id="profileText">Choose a pickup preference</h2><div id="parcel"></div></section>
+<section id="step" aria-labelledby="heading"></section><p id="status" role="status"></p>
+<section><h2>Parcel history</h2><ol id="history"></ol></section>
+<section><h2>Operator settlement</h2><div id="ledger"></div></section>
+</main><script src="./network.js" defer></script></body></html>
