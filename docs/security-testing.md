@@ -56,5 +56,13 @@ A separate rolled-back check verified that the shopper could withdraw but could 
 
 Three signed-in Chromium sessions used a shopper, a retailer and a courier with three development parcels. At a 390 px viewport, partial reference search ignored case and surrounding spaces. A prior decline remained in the history while the latest instruction determined the status filter. Clearing filters kept the shopper’s unsent draft. The courier accepted one request and declined another from the pending list. After refresh, each dashboard showed the correct parcel for accepted, declined and no instruction. Sign-out cleared the filters. Width checks passed at 390 and 1280 px.
 
+## Locker service receipts — 2026-12-13
+
+The development ledger records manually attested test handoffs. The sample fee is €1.20 per confirmed parcel. The operator code identifies the host. A receipt reference lets both parties match a service. The software does not book locker space, independently verify deposits, invoice couriers or transfer funds.
+
+Five signed-in Chromium sessions covered a shopper, retailer, assigned courier, partner courier and unrelated courier. Pending and declined receipts carried zero charge. The partner could confirm a new receipt after a decline. The assigned courier saw a charge matching the partner’s credit. A second handoff in the opposite direction brought both balances to zero. The unrelated courier saw no receipts. The partner received no shopper details through the ledger.
+
+A separate rolled-back check verified duplicate confirmation billing was blocked, completed receipts could not be decided again, and the shopper could not read the ledger. Balance summaries cover the confirmed receipts loaded into each dashboard.
+
 ## Release gates still open
 Real email signup and confirmation, password recovery, session expiry, cross-browser and physical-device tests, retailer and pending-business isolation, anonymous access tests, administrator onboarding, privacy and retention review, German translation, dependency review, and deployment approval. SQL role simulation is not an end-to-end authentication test. No real carrier integration. Do not use customer data.

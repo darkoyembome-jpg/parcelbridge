@@ -22,6 +22,22 @@ async function load(){const n=++generation;const u=user;if(!u)return;const admin
   return;
 }
 $('admin').hidden=true;const [profile,ships,requests,orgs]=await Promise.all([db.from('profiles').select('*').eq('user_id',u.id).maybeSingle(),db.from('shipments').select('id,recipient_id,retailer_id,courier_id,reference,created_at').order('created_at',{ascending:false}),db.from('delivery_requests').select('id,shipment_id,instruction,status,created_at,decided_at,decline_reason').order('created_at',{ascending:false}),db.from('organizations').select('id,name,kind,verified')]);if(n!==generation||user?.id!==u.id)return;const p=check(profile),s=check(ships),r=check(requests),o=check(orgs);const role=o.length?(o.length===1&&o[0].verified?o[0].kind:'pending'):'recipient';$('workspaceTitle').textContent=({recipient:'Recipient dashboard',retailer:'Retailer dashboard',courier:'Courier dashboard',pending:'Business verification pending'})[role];$('profileCard').hidden=role!=='recipient';$('businessCard').hidden=role==='recipient';$('workspace').hidden=false;$('retailerTools').replaceChildren();let availableCouriers = [];
+let receipts = null;
+$('lockerLedger').hidden = true;
+$('lockerLedger').replaceChildren();
+if (role === 'courier') {
+  const result = await db.from('locker_receipts')
+    .select('id,shipment_id,sender_id,host_id,sender_name,host_name,status,fee_cents,created_at,decided_at')
+    .order('created_at', {ascending: false});
+  if (n !== generation || user?.id !== u.id) return;
+  if (result.error) {
+    $('lockerLedger').hidden = false;
+    node('p', 'Locker receipts unavailable. Refresh to try again.', $('lockerLedger'));
+  } else {
+    receipts = result.data;
+    showLedger(o[0], receipts);
+  }
+}
 if (role === 'retailer') {
   const result = await db.from('assignable_couriers').select('id,name').order('name').order('id');
   if (n !== generation || user?.id !== u.id) return;
@@ -79,6 +95,9 @@ for (const shipment of s) {
   if (role === 'courier' && recent?.status === 'pending' && o[0].id === shipment.courier_id) {
     decisionForm(card, recent.id);
   }
+  if (role === 'courier' && receipts && o[0].id === shipment.courier_id) {
+    lockerRequest(card, shipment, recent, o[0], receipts);
+  }
   if (role === 'recipient' && shipment.recipient_id === u.id) {
     if (recent?.status === 'pending') {
       pendingInstruction(card, recent, shipment.reference);
@@ -108,6 +127,136 @@ for (const history of historyByShipment.values()) {
   for (const request of history) showHistoryEntry(node('article', '', $('requests')), request);
 }
 if(!o.length)node('p','No business membership assigned.',$('business'));for(const x of o)node('p',x.name+' · '+x.kind+' · '+(x.verified?'Verified':'Pending verification'),$('business'))}
+
+function receiptReference(receipt) {
+  return 'LR-' + receipt.id.slice(0, 13).toUpperCase();
+}
+
+function lockerRequest(card, shipment, request, operator, receipts) {
+  const active = receipts.find(row => row.shipment_id === shipment.id && row.status !== 'declined');
+  if (active) {
+    node('p', receiptReference(active) + ' · ' + active.host_name + ' · ' + active.status, card);
+    return;
+  }
+  if (request?.status !== 'accepted') return;
+  const details = node('details', '', card);
+  node('summary', 'Record partner locker use', details);
+  node('p', 'Only record a test handoff that has taken place. The locker operator must confirm it before the €1.20 test fee is recorded.', details);
+  const form = node('form', '', details);
+  const partner = node('input', '', node('label', 'Locker operator code', form));
+  partner.required = true;
+  partner.placeholder = 'OP-…';
+  partner.autocomplete = 'off';
+  const send = node('button', 'Request confirmation', form);
+  const feedback = node('p', '', form);
+  feedback.setAttribute('role', 'status');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (send.disabled) return;
+    const code = partner.value.trim();
+    if (!/^OP-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(code)) {
+      feedback.textContent = 'Enter the entire OP- code from your locker partner.';
+      return;
+    }
+    const host = code.slice(3).toLowerCase();
+    if (host === operator.id) {
+      feedback.textContent = 'Own locker use has no partner fee. Choose a different operator.';
+      return;
+    }
+    send.disabled = true;
+    try {
+      const result = await db.from('locker_receipts').insert({
+        shipment_id: shipment.id, request_id: request.id, sender_id: operator.id, host_id: host
+      }).select('id').single();
+      if (!card.isConnected) return;
+      if (result.error) {
+        feedback.textContent = result.error.code === '23505'
+          ? 'A receipt already exists. Refresh the workspace to see it.'
+          : 'Check the partner code and refresh the shipment before retrying.';
+        return;
+      }
+      msg('Share ' + receiptReference(result.data) + ' with your locker partner to match the handoff.');
+      await load();
+    } catch {
+      feedback.textContent = 'Could not verify the receipt. Refresh before trying again.';
+    } finally {
+      send.disabled = false;
+    }
+  };
+}
+
+function partnerBalances(panel, operator, receipts) {
+  const balances = new Map();
+  for (const receipt of receipts) {
+    if (receipt.status !== 'confirmed') continue;
+    const incoming = receipt.host_id === operator.id;
+    const id = incoming ? receipt.sender_id : receipt.host_id;
+    const name = incoming ? receipt.sender_name : receipt.host_name;
+    if (!balances.has(id)) balances.set(id, {name, cents: 0, count: 0});
+    const balance = balances.get(id);
+    balance.cents += incoming ? receipt.fee_cents : -receipt.fee_cents;
+    balance.count++;
+  }
+  if (!balances.size) return;
+  node('h3', 'Test balances by partner', panel);
+  node('small', 'Based on the confirmed receipts shown below.', panel);
+  for (const balance of balances.values()) {
+    const value = '€' + (Math.abs(balance.cents) / 100).toFixed(2);
+    const row = node('div', '', panel);
+    node('strong', balance.name, row);
+    const direction = balance.cents > 0 ? 'You are owed ' : 'You owe ';
+    const amount = balance.cents === 0 ? 'Even · €0.00' : direction + value;
+    node('div', amount + ' · ' + balance.count + (balance.count === 1 ? ' handoff' : ' handoffs'), row);
+  }
+}
+
+function showLedger(operator, receipts) {
+  const panel = $('lockerLedger');
+  panel.replaceChildren();
+  panel.hidden = false;
+  node('h2', 'Partner locker receipts', panel);
+  node('p', 'Test ledger only. Each confirmed handoff records €1.20. No payments are sent.', panel);
+  const code = node('input', '', node('label', 'Your locker operator code', panel));
+  code.readOnly = true;
+  code.value = 'OP-' + operator.id;
+  code.onclick = () => code.select();
+  node('small', 'Share this code with a courier that used your locker. Match the receipt reference before confirming.', panel);
+  partnerBalances(panel, operator, receipts);
+  if (!receipts.length) node('p', 'No partner receipts yet.', panel);
+  else node('h3', 'Receipt history', panel);
+  for (const receipt of receipts) {
+    const incoming = receipt.host_id === operator.id;
+    const row = node('article', '', panel);
+    const partner = incoming ? receipt.sender_name : receipt.host_name;
+    node('strong', receiptReference(receipt) + ' · ' + partner, row);
+    node('p', incoming ? 'Your locker · ' + receipt.status : 'Partner locker · ' + receipt.status, row);
+    if (receipt.status === 'confirmed') {
+      const fee = (receipt.fee_cents / 100).toFixed(2);
+      node('p', incoming ? 'Test credit €' + fee : 'Test charge €' + fee, row);
+    } else {
+      node('p', 'No charge', row);
+    }
+    node('small', new Date(receipt.decided_at || receipt.created_at).toLocaleString(), row);
+    if (!incoming || receipt.status !== 'pending') continue;
+    const actions = node('div', '', row);
+    actions.className = 'actions';
+    for (const status of ['confirmed', 'declined']) {
+      const control = button(actions, status === 'confirmed' ? 'Confirm locker use' : 'Decline receipt', async () => {
+        for (const item of actions.children) item.disabled = true;
+        try {
+          const changed = check(await db.from('locker_receipts').update({status})
+            .eq('id', receipt.id).eq('status', 'pending').select('id'));
+          if (!row.isConnected) return;
+          msg(changed.length ? 'Locker receipt ' + status + '.' : 'This receipt already changed.');
+          await load();
+        } finally {
+          for (const item of actions.children) item.disabled = false;
+        }
+      });
+      if (status === 'declined') control.className = 'secondary';
+    }
+  }
+}
 
 function showHistoryEntry(entry, request) {
   const status = request.status === 'rejected' ? 'Declined' : request.status;
@@ -452,7 +601,7 @@ function session(s) {
     recovering = sessionStorage.getItem('pb-recovery-user') === user.id;
   }
   ++generation;
-  for (const id of ['adminTools', 'retailerTools', 'mfaPanel', 'adminOrgs',
+  for (const id of ['adminTools', 'retailerTools', 'mfaPanel', 'adminOrgs', 'lockerLedger',
     'shipments', 'requests', 'business', 'identity']) $(id).replaceChildren();
   $('profile').reset();
   $('admin').hidden = true;
