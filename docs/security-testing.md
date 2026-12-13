@@ -52,5 +52,9 @@ Two shopper tabs and separate retailer and courier accounts used the development
 
 A separate rolled-back check verified that the shopper could withdraw but could not decide a request. The retailer and both courier accounts could not withdraw it.
 
+## Parcel search and history — 2026-12-13
+
+Three signed-in Chromium sessions used a shopper, a retailer and a courier with three development parcels. At a 390 px viewport, partial reference search ignored case and surrounding spaces. A prior decline remained in the history while the latest instruction determined the status filter. Clearing filters kept the shopper’s unsent draft. The courier accepted one request and declined another from the pending list. After refresh, each dashboard showed the correct parcel for accepted, declined and no instruction. Sign-out cleared the filters. Width checks passed at 390 and 1280 px.
+
 ## Release gates still open
 Real email signup and confirmation, password recovery, session expiry, cross-browser and physical-device tests, retailer and pending-business isolation, anonymous access tests, administrator onboarding, privacy and retention review, German translation, dependency review, and deployment approval. SQL role simulation is not an end-to-end authentication test. No real carrier integration. Do not use customer data.

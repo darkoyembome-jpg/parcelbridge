@@ -40,12 +40,23 @@ if (role === 'retailer') {
     courier_id: data.courier_id === 'unassigned' ? null : data.courier_id, retailer_id: o[0].id
   })));
 }
-for(const k of ['display_name','preferences','locale'])$('profile').elements[k].value=p?.[k]??(k==='locale'?'en':'');$('identity').textContent=(u.email||'Signed in')+' · Account ID: '+u.id;if(role==='recipient') showProfileReference($('identity'),u.id);for(const id of ['shipments','requests','business'])$(id).replaceChildren();if(!s.length)node('p','No shipments yet.',$('shipments'));for (const shipment of s) {
+for(const k of ['display_name','preferences','locale'])$('profile').elements[k].value=p?.[k]??(k==='locale'?'en':'');$('identity').textContent=(u.email||'Signed in')+' · Account ID: '+u.id;if(role==='recipient') showProfileReference($('identity'),u.id);for(const id of ['shipments','requests','business'])$(id).replaceChildren();
+const historyByShipment = new Map();
+for (const request of r) {
+  if (!historyByShipment.has(request.shipment_id)) historyByShipment.set(request.shipment_id, []);
+  historyByShipment.get(request.shipment_id).push(request);
+}
+if (!s.length) node('p', 'No shipments yet.', $('shipments'));
+for (const shipment of s) {
   const card = node('article', '', $('shipments'));
+  const history = historyByShipment.get(shipment.id) || [];
+  historyByShipment.delete(shipment.id);
+  const recent = history[0];
+  card.dataset.reference = shipment.reference.toLowerCase();
+  card.dataset.status = recent?.status || 'none';
   node('strong', shipment.reference, card);
-  const recent = r.find(request => request.shipment_id === shipment.id);
   if (recent) {
-    node('p', 'Latest instruction · ' + recent.status, card);
+    node('p', 'Latest instruction · ' + (recent.status === 'rejected' ? 'declined' : recent.status), card);
     node('p', recent.instruction, card);
     showDeclineReason(card, recent);
   }
@@ -58,6 +69,15 @@ for(const k of ['display_name','preferences','locale'])$('profile').elements[k].
     }
   } else if (!courier && role !== 'courier') {
     node('small', 'Courier assigned', card);
+  }
+  if (history.length) {
+    const details = node('details', '', card);
+    node('summary', 'Instruction history (' + history.length + ')', details);
+    const list = node('ol', '', details);
+    for (const request of history) showHistoryEntry(node('li', '', list), request);
+  }
+  if (role === 'courier' && recent?.status === 'pending' && o[0].id === shipment.courier_id) {
+    decisionForm(card, recent.id);
   }
   if (role === 'recipient' && shipment.recipient_id === u.id) {
     if (recent?.status === 'pending') {
@@ -81,21 +101,55 @@ for(const k of ['display_name','preferences','locale'])$('profile').elements[k].
     });
   }
 }
-if(!r.length)node('p','No delivery requests yet.',$('requests'));for (const request of r) {
-  const card = node('article', '', $('requests'));
-  const shipment = s.find(item => item.id === request.shipment_id);
-  node('strong', (shipment?.reference || 'Shipment') + ' · ' + request.status, card);
-  node('p', request.instruction, card);
-  showDeclineReason(card, request);
-  if (request.decided_at) {
-    const caption = request.status === 'withdrawn' ? 'Withdrawn by shopper · ' : 'Decision recorded · ';
-    node('small', caption + new Date(request.decided_at).toLocaleString(), card);
-  }
-  if (role === 'courier' && request.status === 'pending' && o[0].id === shipment?.courier_id) {
-    decisionForm(card, request.id);
-  }
+$('parcelFilters').hidden = !s.length;
+applyParcelFilters();
+$('otherHistory').hidden = !historyByShipment.size;
+for (const history of historyByShipment.values()) {
+  for (const request of history) showHistoryEntry(node('article', '', $('requests')), request);
 }
 if(!o.length)node('p','No business membership assigned.',$('business'));for(const x of o)node('p',x.name+' · '+x.kind+' · '+(x.verified?'Verified':'Pending verification'),$('business'))}
+
+function showHistoryEntry(entry, request) {
+  const status = request.status === 'rejected' ? 'Declined' : request.status;
+  node('strong', status.charAt(0).toUpperCase() + status.slice(1), entry);
+  node('p', request.instruction, entry);
+  showDeclineReason(entry, request);
+  node('small', 'Sent · ' + new Date(request.created_at).toLocaleString(), entry);
+  if (request.decided_at) {
+    const caption = request.status === 'withdrawn' ? 'Withdrawn by shopper · ' : 'Decision recorded · ';
+    node('small', caption + new Date(request.decided_at).toLocaleString(), entry);
+  }
+}
+
+function applyParcelFilters() {
+  const query = $('parcelSearch').value.trim().toLowerCase();
+  const status = $('parcelStatus').value;
+  const cards = $('shipments').querySelectorAll('article');
+  let matches = 0;
+  let pending = 0;
+  for (const card of cards) {
+    card.hidden = !card.dataset.reference.includes(query) || Boolean(status && card.dataset.status !== status);
+    if (!card.hidden) {
+      matches++;
+      if (card.dataset.status === 'pending') pending++;
+    }
+  }
+  $('clearFilters').disabled = !query && !status;
+  $('parcelCount').hidden = !cards.length;
+  $('parcelCount').textContent = matches
+    ? matches + ' of ' + cards.length + ' parcels · ' + pending + ' pending'
+    : 'No matching parcels. Try another reference or clear the filters.';
+}
+
+$('parcelSearch').oninput = applyParcelFilters;
+$('parcelStatus').onchange = applyParcelFilters;
+$('clearFilters').onclick = () => {
+  $('parcelSearch').value = '';
+  $('parcelStatus').value = '';
+  applyParcelFilters();
+  $('parcelSearch').focus();
+};
+
 function courierAssignment(card, shipment, couriers) {
   const label = node('label', 'Choose a courier for ' + shipment.reference, card);
   const select = node('select', '', label);
@@ -383,6 +437,11 @@ function accountMessage(message) {
 function session(s) {
   const previousId = user?.id;
   user = s?.user || null;
+  if (previousId !== user?.id) {
+    $('parcelSearch').value = '';
+    $('parcelStatus').value = '';
+    $('parcelCount').textContent = '';
+  }
   if (previousId && user?.id !== previousId) recovering = false;
   if (!user) {
     recovering = false;
