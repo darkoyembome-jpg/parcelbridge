@@ -46,5 +46,11 @@ At 390 px in Chromium, simulated authentication responses exercised registration
 
 Inbox delivery, redirect configuration and password changes through an actual emailed link remain unverified.
 
+## Pending instruction and withdrawal — 2026-12-13
+
+Two shopper tabs and separate retailer and courier accounts used the development database. A second submission from an older tab showed the existing pending instruction. Choosing to keep the instruction left it pending. After withdrawal, a courier working from an older screen could no longer accept it. The shopper edited the withdrawn text and authorised a replacement. The courier accepted first and a subsequent withdrawal attempt preserved that acceptance. Both history entries remained visible to the three participants, and the unrelated courier saw neither.
+
+A separate rolled-back check verified that the shopper could withdraw but could not decide a request. The retailer and both courier accounts could not withdraw it.
+
 ## Release gates still open
 Real email signup and confirmation, password recovery, session expiry, cross-browser and physical-device tests, retailer and pending-business isolation, anonymous access tests, administrator onboarding, privacy and retention review, German translation, dependency review, and deployment approval. SQL role simulation is not an end-to-end authentication test. No real carrier integration. Do not use customer data.

@@ -60,10 +60,20 @@ for(const k of ['display_name','preferences','locale'])$('profile').elements[k].
     node('small', 'Courier assigned', card);
   }
   if (role === 'recipient' && shipment.recipient_id === u.id) {
+    if (recent?.status === 'pending') {
+      pendingInstruction(card, recent, shipment.reference);
+      continue;
+    }
     parcelInstruction(card, shipment, p?.preferences || '', recent, async instruction => {
       if (user?.id !== u.id || generation !== n) return;
-      check(await db.from('delivery_requests').insert({shipment_id: shipment.id, instruction}));
+      const result = await db.from('delivery_requests').insert({shipment_id: shipment.id, instruction});
       if (user?.id !== u.id || generation !== n) return;
+      if (result.error?.code === '23505') {
+        msg('This parcel already has a pending instruction. Review it before making a change.');
+        await load();
+        return;
+      }
+      check(result);
       msg(shipment.courier_id
         ? 'Instruction sent for ' + shipment.reference + '. Awaiting a courier decision.'
         : 'Instruction shared with your retailer. The assigned courier will see it once selected.');
@@ -77,7 +87,10 @@ if(!r.length)node('p','No delivery requests yet.',$('requests'));for (const requ
   node('strong', (shipment?.reference || 'Shipment') + ' · ' + request.status, card);
   node('p', request.instruction, card);
   showDeclineReason(card, request);
-  if (request.decided_at) node('small', 'Decision recorded: ' + new Date(request.decided_at).toLocaleString(), card);
+  if (request.decided_at) {
+    const caption = request.status === 'withdrawn' ? 'Withdrawn by shopper · ' : 'Decision recorded · ';
+    node('small', caption + new Date(request.decided_at).toLocaleString(), card);
+  }
   if (role === 'courier' && request.status === 'pending' && o[0].id === shipment?.courier_id) {
     decisionForm(card, request.id);
   }
@@ -195,6 +208,42 @@ function showProfileReference(parent, id) {
   };
 }
 
+function pendingInstruction(card, request, reference) {
+  node('p', 'You can withdraw this instruction until the courier responds.', card);
+  const controls = node('div', '', card);
+  controls.className = 'actions';
+  const confirm = node('div', '', card);
+  confirm.hidden = true;
+  const withdraw = button(controls, 'Withdraw instruction', () => {
+    confirm.hidden = false;
+    controls.hidden = true;
+    cancel.focus();
+  });
+  withdraw.className = 'secondary';
+  node('p', 'Withdraw the pending instruction for ' + reference + '? You can send a new one afterwards.', confirm);
+  const actions = node('div', '', confirm);
+  actions.className = 'actions';
+  const cancel = button(actions, 'Keep instruction', () => {
+    confirm.hidden = true;
+    controls.hidden = false;
+    withdraw.focus();
+  });
+  cancel.className = 'secondary';
+  button(actions, 'Confirm withdrawal', async () => {
+    cancel.disabled = true;
+    try {
+      const rows = check(await db.from('delivery_requests').update({status: 'withdrawn'})
+        .eq('id', request.id).eq('status', 'pending').select('id'));
+      if (!card.isConnected) return;
+      msg(rows.length ? 'Instruction withdrawn. You can now send a replacement.'
+        : 'This request has already changed. Check its latest status.');
+      await load();
+    } finally {
+      cancel.disabled = false;
+    }
+  });
+}
+
 function parcelInstruction(card, shipment, preference, recent, submit) {
   const form = document.createElement('form');
   card.append(form);
@@ -214,6 +263,9 @@ function parcelInstruction(card, shipment, preference, recent, submit) {
   }
   if (recent?.status === 'rejected') {
     draftButton('Revise declined instruction', recent.instruction);
+  }
+  if (recent?.status === 'withdrawn') {
+    draftButton('Edit withdrawn instruction', recent.instruction);
   }
   if (preference.trim()) {
     draftButton('Use my saved preference', preference);
