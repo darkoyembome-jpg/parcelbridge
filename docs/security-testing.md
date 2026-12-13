@@ -24,5 +24,15 @@ Test accounts were pre-confirmed, business memberships were pre-verified, and co
 
 In separate shopper, retailer and courier Chromium sessions, a rejection with no selected reason left the request pending. The assigned courier chose “Pickup location unavailable” and declined. The shopper and retailer saw the reason after reloading. The shopper revised the instruction and the courier accepted. The acceptance carried no decline reason, and the original decline retained its reason in the request history.
 
+## Retailer assignment — 2026-12-13
+
+Four separate Chromium sessions used one shopper, one retailer and two pre-verified, listed test couriers. The shopper and retailer used 390 px viewports.
+
+- The retailer chose the first courier when creating a parcel and selected the second after reading the shopper’s instruction on an unassigned parcel. Both used the same saved shopper preference.
+- Each courier saw only its own parcel and instruction. Both accepted. The shopper and retailer saw both decisions after reload. The four accounts signed out and all fixtures were removed.
+- A separate rolled-back database check confirmed the retailer could not replace an assigned courier or choose an unlisted courier. The shopper could not read the courier directory.
+
+The directory projects names and IDs for verified, listed couriers to verified retailer members. New courier listings default to off. Administrator listing controls still need a signed-in MFA browser check.
+
 ## Release gates still open
 Real email signup and confirmation, password recovery, session expiry, cross-browser and physical-device tests, retailer and pending-business isolation, anonymous access tests, administrator onboarding, privacy and retention review, German translation, dependency review, and deployment approval. SQL role simulation is not an end-to-end authentication test. No real carrier integration. Do not use customer data.

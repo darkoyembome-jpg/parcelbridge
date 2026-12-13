@@ -5,7 +5,35 @@ function node(tag,text,parent){const e=document.createElement(tag);e.textContent
 function check(r){if(r.error)throw r.error;return r.data}
 async function action(fn){try{await fn()}catch(e){msg('Request failed. Please check your input or try again.')}}
 function button(parent,text,fn){const b=node('button',text,parent);b.type='button';b.onclick=()=>action(async()=>{b.disabled=true;try{await fn()}finally{b.disabled=false}});return b}
-async function load(){const n=++generation;const u=user;if(!u)return;const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));if(n!==generation||user?.id!==u.id)return;if(admins.length){$('workspace').hidden=true;$('admin').hidden=false;const orgs=check(await db.from('organizations').select('id,name,kind,verified'));if(n!==generation||user?.id!==u.id)return;$('adminOrgs').replaceChildren();if(!orgs.length)node('p','No businesses registered yet.',$('adminOrgs'));const assurance=check(await db.auth.mfa.getAuthenticatorAssuranceLevel());if(n!==generation||user?.id!==u.id)return;renderMfa(assurance,u,n);renderAdminTools(assurance,orgs);if(assurance.currentLevel==='aal2'){const shipments=check(await db.from('shipments').select('id,reference,courier_id').is('courier_id',null));if(n!==generation||user?.id!==u.id)return;const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(shipments.length&&couriers.length)entryForm($('adminTools'),'Assign unassigned shipment',[['id','Shipment',shipments.map(s=>[s.id,s.reference])],['courier_id','Courier',couriers]],async d=>{const rows=check(await db.from('shipments').update({courier_id:d.courier_id}).eq('id',d.id).is('courier_id',null).select('id'));if(rows.length!==1)throw Error('Shipment was not assigned. Refresh and retry.');});}for(const org of orgs){const a=node('article','',$('adminOrgs'));node('strong',org.name+' · '+org.kind,a);node('p',org.verified?'Verified':'Pending',a);if(!org.verified&&assurance.currentLevel==='aal2')button(a,'Verify business',async()=>{const rows=check(await db.from('organizations').update({verified:true}).eq('id',org.id).select('id'));msg(rows.length?'Business verified.':'Verification denied.');await load()});}return;}$('admin').hidden=true;const [profile,ships,requests,orgs]=await Promise.all([db.from('profiles').select('*').eq('user_id',u.id).maybeSingle(),db.from('shipments').select('id,recipient_id,retailer_id,courier_id,reference,created_at').order('created_at',{ascending:false}),db.from('delivery_requests').select('id,shipment_id,instruction,status,created_at,decided_at,decline_reason').order('created_at',{ascending:false}),db.from('organizations').select('id,name,kind,verified')]);if(n!==generation||user?.id!==u.id)return;const p=check(profile),s=check(ships),r=check(requests),o=check(orgs);const role=o.length?(o.length===1&&o[0].verified?o[0].kind:'pending'):'recipient';$('workspaceTitle').textContent=({recipient:'Recipient dashboard',retailer:'Retailer dashboard',courier:'Courier dashboard',pending:'Business verification pending'})[role];$('profileCard').hidden=role!=='recipient';$('businessCard').hidden=role==='recipient';$('workspace').hidden=false;$('retailerTools').replaceChildren();if(role==='retailer')entryForm($('retailerTools'),'Create shipment',[['recipient_id','ParcelBridge reference or recipient account UUID'],['reference','Parcel reference']],async d=>check(await db.from('shipments').insert({...d,recipient_id:recipientId(d.recipient_id),retailer_id:o[0].id})));for(const k of ['display_name','preferences','locale'])$('profile').elements[k].value=p?.[k]??(k==='locale'?'en':'');$('identity').textContent=(u.email||'Signed in')+' · Account ID: '+u.id;if(role==='recipient') showProfileReference($('identity'),u.id);for(const id of ['shipments','requests','business'])$(id).replaceChildren();if(!s.length)node('p','No shipments assigned yet. Test shipments must be assigned by an administrator.',$('shipments'));for (const shipment of s) {
+async function load(){const n=++generation;const u=user;if(!u)return;const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));if(n!==generation||user?.id!==u.id)return;if(admins.length){$('workspace').hidden=true;$('admin').hidden=false;const orgs=check(await db.from('organizations').select('id,name,kind,verified,listed_for_assignment'));if(n!==generation||user?.id!==u.id)return;$('adminOrgs').replaceChildren();if(!orgs.length)node('p','No businesses registered yet.',$('adminOrgs'));const assurance=check(await db.auth.mfa.getAuthenticatorAssuranceLevel());if(n!==generation||user?.id!==u.id)return;renderMfa(assurance,u,n);renderAdminTools(assurance,orgs);if(assurance.currentLevel==='aal2'){const shipments=check(await db.from('shipments').select('id,reference,courier_id').is('courier_id',null));if(n!==generation||user?.id!==u.id)return;const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(shipments.length&&couriers.length)entryForm($('adminTools'),'Assign unassigned shipment',[['id','Shipment',shipments.map(s=>[s.id,s.reference])],['courier_id','Courier',couriers]],async d=>{const rows=check(await db.from('shipments').update({courier_id:d.courier_id}).eq('id',d.id).is('courier_id',null).select('id'));if(rows.length!==1)throw Error('Shipment was not assigned. Refresh and retry.');});}for(const org of orgs){const a=node('article','',$('adminOrgs'));node('strong',org.name+' · '+org.kind,a);node('p',org.verified?'Verified':'Pending',a);if (org.kind === 'courier' && org.verified && assurance.currentLevel === 'aal2') {
+  button(a, org.listed_for_assignment ? 'Remove from retailer choices' : 'List for retailer assignment', async () => {
+    const changed = check(await db.from('organizations')
+      .update({listed_for_assignment: !org.listed_for_assignment})
+      .eq('id', org.id).eq('listed_for_assignment', org.listed_for_assignment).select('id'));
+    msg(changed.length ? 'Courier listing updated.' : 'Listing changed. Check its current status.');
+    await load();
+  });
+}
+if(!org.verified&&assurance.currentLevel==='aal2')button(a,'Verify business',async()=>{const rows=check(await db.from('organizations').update({verified:true}).eq('id',org.id).select('id'));msg(rows.length?'Business verified.':'Verification denied.');await load()});}return;}$('admin').hidden=true;const [profile,ships,requests,orgs]=await Promise.all([db.from('profiles').select('*').eq('user_id',u.id).maybeSingle(),db.from('shipments').select('id,recipient_id,retailer_id,courier_id,reference,created_at').order('created_at',{ascending:false}),db.from('delivery_requests').select('id,shipment_id,instruction,status,created_at,decided_at,decline_reason').order('created_at',{ascending:false}),db.from('organizations').select('id,name,kind,verified')]);if(n!==generation||user?.id!==u.id)return;const p=check(profile),s=check(ships),r=check(requests),o=check(orgs);const role=o.length?(o.length===1&&o[0].verified?o[0].kind:'pending'):'recipient';$('workspaceTitle').textContent=({recipient:'Recipient dashboard',retailer:'Retailer dashboard',courier:'Courier dashboard',pending:'Business verification pending'})[role];$('profileCard').hidden=role!=='recipient';$('businessCard').hidden=role==='recipient';$('workspace').hidden=false;$('retailerTools').replaceChildren();let availableCouriers = [];
+if (role === 'retailer') {
+  const result = await db.from('assignable_couriers').select('id,name').order('name').order('id');
+  if (n !== generation || user?.id !== u.id) return;
+  if (result.error) node('p', 'Courier list unavailable. Refresh to try again, or leave this parcel unassigned.', $('retailerTools'));
+  else {
+    availableCouriers = result.data;
+    if (!availableCouriers.length) node('p', 'No participating couriers are listed yet. You can create a parcel and assign it later.', $('retailerTools'));
+  }
+  const choices = [['unassigned', 'Assign later'], ...availableCouriers.map(courier => [courier.id, courier.name])];
+  entryForm($('retailerTools'), 'Create shipment', [
+    ['recipient_id', 'ParcelBridge reference or recipient account UUID'],
+    ['reference', 'Parcel reference'],
+    ['courier_id', 'Participating courier', choices]
+  ], async data => check(await db.from('shipments').insert({
+    recipient_id: recipientId(data.recipient_id), reference: data.reference,
+    courier_id: data.courier_id === 'unassigned' ? null : data.courier_id, retailer_id: o[0].id
+  })));
+}
+for(const k of ['display_name','preferences','locale'])$('profile').elements[k].value=p?.[k]??(k==='locale'?'en':'');$('identity').textContent=(u.email||'Signed in')+' · Account ID: '+u.id;if(role==='recipient') showProfileReference($('identity'),u.id);for(const id of ['shipments','requests','business'])$(id).replaceChildren();if(!s.length)node('p','No shipments yet.',$('shipments'));for (const shipment of s) {
   const card = node('article', '', $('shipments'));
   node('strong', shipment.reference, card);
   const recent = r.find(request => request.shipment_id === shipment.id);
@@ -14,13 +42,24 @@ async function load(){const n=++generation;const u=user;if(!u)return;const admin
     node('p', recent.instruction, card);
     showDeclineReason(card, recent);
   }
-  if (!shipment.courier_id) node('small', 'Awaiting courier assignment', card);
+  const courier = availableCouriers.find(item => item.id === shipment.courier_id);
+  if (courier) node('small', 'Assigned courier · ' + courier.name, card);
+  if (!shipment.courier_id) {
+    node('small', 'Awaiting courier assignment', card);
+    if (role === 'retailer' && availableCouriers.length) {
+      courierAssignment(card, shipment, availableCouriers);
+    }
+  } else if (!courier && role !== 'courier') {
+    node('small', 'Courier assigned', card);
+  }
   if (role === 'recipient' && shipment.recipient_id === u.id) {
     parcelInstruction(card, shipment, p?.preferences || '', recent, async instruction => {
       if (user?.id !== u.id || generation !== n) return;
       check(await db.from('delivery_requests').insert({shipment_id: shipment.id, instruction}));
       if (user?.id !== u.id || generation !== n) return;
-      msg('Instruction sent for ' + shipment.reference + '. Awaiting a courier decision.');
+      msg(shipment.courier_id
+        ? 'Instruction sent for ' + shipment.reference + '. Awaiting a courier decision.'
+        : 'Instruction shared with your retailer. The assigned courier will see it once selected.');
       await load();
     });
   }
@@ -37,6 +76,34 @@ if(!r.length)node('p','No delivery requests yet.',$('requests'));for (const requ
   }
 }
 if(!o.length)node('p','No business membership assigned.',$('business'));for(const x of o)node('p',x.name+' · '+x.kind+' · '+(x.verified?'Verified':'Pending verification'),$('business'))}
+function courierAssignment(card, shipment, couriers) {
+  const label = node('label', 'Choose a courier for ' + shipment.reference, card);
+  const select = node('select', '', label);
+  node('option', 'Select a courier', select).value = '';
+  for (const courier of couriers) node('option', courier.name, select).value = courier.id;
+  node('small', 'The selected courier will see this parcel’s instructions. Assignment is final.', card);
+  const controls = node('div', '', card);
+  const assign = button(controls, 'Assign courier', async () => {
+    const courierId = select.value;
+    if (!courierId) return;
+    select.disabled = true;
+    try {
+      const result = await db.from('shipments').update({courier_id: courierId})
+        .eq('id', shipment.id).is('courier_id', null).select('id');
+      if (result.error) {
+        msg('Could not assign this courier. Refresh the workspace to check available couriers.');
+        return;
+      }
+      msg(result.data.length ? 'Courier assigned.' : 'The parcel has changed. Check its current assignment.');
+      await load();
+    } finally {
+      select.disabled = false;
+    }
+  });
+  assign.disabled = true;
+  select.onchange = () => { assign.disabled = !select.value; };
+}
+
 const declineReasons = {
   pickup_unavailable: 'Pickup location unavailable',
   outside_service_area: 'Location outside the courier’s service area',
