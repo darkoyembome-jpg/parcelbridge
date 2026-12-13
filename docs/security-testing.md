@@ -40,5 +40,11 @@ Three independent Chromium sessions used a temporary administrator, a verified r
 
 A separate rolled-back database check confirmed the administrator directory policy hid the test organization at AAL1 and returned it at AAL2. Test accounts were provisioned directly. Email confirmation and recovery were outside this test.
 
+## Account links — 2026-12-13
+
+At 390 px in Chromium, simulated authentication responses exercised registration, confirmation, resend, throttling, expired links, and a password recovery callback through the app’s Supabase browser client. Refreshing during recovery preserved the form. Mismatched entries sent no update. Matching entries triggered one update and sign-out. A separate pre-confirmed development account passed password sign-in, dashboard reload and sign-out against the development service.
+
+Inbox delivery, redirect configuration and password changes through an actual emailed link remain unverified.
+
 ## Release gates still open
 Real email signup and confirmation, password recovery, session expiry, cross-browser and physical-device tests, retailer and pending-business isolation, anonymous access tests, administrator onboarding, privacy and retention review, German translation, dependency review, and deployment approval. SQL role simulation is not an end-to-end authentication test. No real carrier integration. Do not use customer data.

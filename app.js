@@ -1,4 +1,16 @@
 import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
+function readAccountLink() {
+  const url = new URL(location.href);
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const params = fragment.has('error') || fragment.has('error_code') ? fragment : url.searchParams;
+  if (params.has('error') || params.has('error_code')) {
+    history.replaceState(null, '', url.pathname);
+    return 'invalid';
+  }
+  return fragment.has('access_token') ? fragment.get('type') : null;
+}
+
+const accountLink = readAccountLink();
 const db=createClient('https://doqvvptsxiaebdhbndap.supabase.co','sb_publishable_-69ko_CXcUSMWhIjX-CnQA_dA5hka0Q');
 const $=id=>document.getElementById(id), msg=t=>$('message').textContent=t;let user=null, generation=0, recovering=false;const redirectTo=location.origin+location.pathname;
 function node(tag,text,parent){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
@@ -305,10 +317,171 @@ function entryForm(parent,title,fields,submit){node('h2',title,parent);const f=d
   }
 }l.append(i)}const b=node('button','Save',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{b.disabled=true;try{await submit(Object.fromEntries(new FormData(f)));msg('Saved.');await load()}finally{b.disabled=false}})}}
 function renderAdminTools(assurance,orgs){const p=$('adminTools');p.replaceChildren();if(assurance.currentLevel!=='aal2')return;const opts=orgs.map(o=>[o.id,o.name]);entryForm(p,'Register business',[['name','Business name'],['kind','Business type',[['retailer','Retailer'],['courier','Courier']]]],async d=>check(await db.from('organizations').insert(d)));if(opts.length)entryForm(p,'Assign existing account',[['organization_id','Business',opts],['user_id','Account UUID']],async d=>check(await db.from('memberships').insert(d)));const retailers=orgs.filter(o=>o.verified&&o.kind==='retailer').map(o=>[o.id,o.name]);const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(retailers.length)entryForm(p,'Create assigned shipment',[['recipient_id','ParcelBridge reference or recipient account UUID'],['reference','Parcel reference'],['retailer_id','Retailer',retailers],['courier_id','Courier',[['none','Not assigned'],...couriers]]],async d=>check(await db.from('shipments').insert({...d,recipient_id:recipientId(d.recipient_id),courier_id:d.courier_id==='none'?null:d.courier_id})));}
-function session(s){$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
-$('start').onclick=()=>$('account').scrollIntoView({behavior:'smooth'});$('auth').onsubmit=e=>{e.preventDefault();const f=e.currentTarget, data=new FormData(f), signup=e.submitter?.value==='signup';action(async()=>{for(const b of f.querySelectorAll('button'))b.disabled=true;try{const credentials={email:data.get('email'),password:data.get('password')};const result=check(await (signup?db.auth.signUp({...credentials,options:{emailRedirectTo:redirectTo}}):db.auth.signInWithPassword(credentials)));f.reset();msg(signup&&!result.session?'Check your email to confirm your account.':'Signed in.')}finally{for(const b of f.querySelectorAll('button'))b.disabled=false}})};
-$('profile').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);action(async()=>{const id=user.id;const values={display_name:f.get('display_name'),preferences:f.get('preferences'),locale:f.get('locale')};const existing=check(await db.from('profiles').select('user_id').eq('user_id',id).maybeSingle());check(await (existing?db.from('profiles').update(values).eq('user_id',id):db.from('profiles').insert({...values,user_id:id})));msg('Preferences saved.');await load()})};$('logout').onclick=()=>action(async()=>{check(await db.auth.signOut());msg('Signed out.')});$('refresh').onclick=()=>action(load);$('adminRefresh').onclick=()=>action(load);function emailAction(id,fn){$(id).onclick=()=>action(async()=>{const field=$('auth').elements.email;if(!field.reportValidity())return;$(id).disabled=true;try{const result=await fn(field.value);if(result.error&&(!result.error.status||result.error.status===429||result.error.status>=500))throw Error('Email service temporarily unavailable. Please try again later.');msg('If the address is eligible, an email will arrive shortly. Check your inbox and spam folder.');}finally{$(id).disabled=false}})}
-emailAction('forgot',email=>db.auth.resetPasswordForEmail(email,{redirectTo}));
-emailAction('resend',email=>db.auth.resend({type:'signup',email,options:{emailRedirectTo:redirectTo}}));
-$('reset').onsubmit=e=>{e.preventDefault();const f=e.currentTarget,d=new FormData(f);action(async()=>{if(!recovering||!user)throw Error('Open a valid recovery email first.');if(d.get('password')!==d.get('confirm'))throw Error('Passwords do not match.');check(await db.auth.updateUser({password:d.get('password')}));check(await db.auth.signOut());recovering=false;f.reset();msg('Password updated. Please sign in again.');session(null);})};
-let authEventVersion=0;db.auth.onAuthStateChange((event,s)=>{if(event==='PASSWORD_RECOVERY')recovering=true;const version=++authEventVersion;setTimeout(()=>{if(version===authEventVersion)session(s)},0)});
+function feedback(id, message) {
+  const status = $(id);
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+function accountMessage(message) {
+  feedback('accountStatus', message);
+  if (message) $('account').scrollIntoView({block: 'start'});
+}
+
+function session(s) {
+  const previousId = user?.id;
+  user = s?.user || null;
+  if (previousId && user?.id !== previousId) recovering = false;
+  if (!user) {
+    recovering = false;
+    sessionStorage.removeItem('pb-recovery-user');
+  } else if (recovering) {
+    sessionStorage.setItem('pb-recovery-user', user.id);
+  } else {
+    recovering = sessionStorage.getItem('pb-recovery-user') === user.id;
+  }
+  ++generation;
+  for (const id of ['adminTools', 'retailerTools', 'mfaPanel', 'adminOrgs',
+    'shipments', 'requests', 'business', 'identity']) $(id).replaceChildren();
+  $('profile').reset();
+  $('admin').hidden = true;
+  $('workspace').hidden = true;
+  $('profileCard').hidden = true;
+  $('businessCard').hidden = true;
+  $('recovery').hidden = !recovering;
+  $('landing').hidden = !!user;
+  $('logout').hidden = !user;
+  if (!recovering) {
+    $('reset').reset();
+    feedback('resetStatus', '');
+  }
+  if (user) {
+    accountMessage('');
+    if (initialLink === 'invalid') msg('This link is invalid or expired. Sign out to request a new email link.');
+  }
+  if (user && !recovering) action(load);
+}
+
+$('start').onclick = () => $('account').scrollIntoView({behavior: 'smooth'});
+$('auth').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const signup = event.submitter?.value === 'signup';
+  const data = new FormData(form);
+  const credentials = {email: data.get('email').trim(), password: data.get('password')};
+  const buttons = form.querySelectorAll('button');
+  if (buttons[0].disabled) return;
+  for (const button of buttons) button.disabled = true;
+  accountMessage('');
+  msg('');
+  try {
+    const result = signup
+      ? await db.auth.signUp({...credentials, options: {emailRedirectTo: redirectTo}})
+      : await db.auth.signInWithPassword(credentials);
+    if (result.error) {
+      if (result.error.code === 'email_not_confirmed') {
+        accountMessage('Confirm your email first. You can request a new confirmation below.');
+      } else if (result.error.status === 429) {
+        accountMessage('Too many attempts. Wait a few minutes before trying again.');
+      } else {
+        accountMessage(signup ? 'Could not create the account. Check your details and try again.'
+          : 'Sign-in failed. Check your email and password or request a reset link below.');
+      }
+      return;
+    }
+    form.reset();
+    if (signup && !result.data.session) {
+      form.elements.email.value = credentials.email;
+      accountMessage('Check your inbox and spam folder for a confirmation link.');
+    } else {
+      msg('Signed in.');
+    }
+  } catch {
+    accountMessage('Could not reach the account service. Please try again.');
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+};
+$('profile').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);action(async()=>{const id=user.id;const values={display_name:f.get('display_name'),preferences:f.get('preferences'),locale:f.get('locale')};const existing=check(await db.from('profiles').select('user_id').eq('user_id',id).maybeSingle());check(await (existing?db.from('profiles').update(values).eq('user_id',id):db.from('profiles').insert({...values,user_id:id})));msg('Preferences saved.');await load()})};$('logout').onclick=()=>action(async()=>{check(await db.auth.signOut());msg('Signed out.')});$('refresh').onclick=()=>action(load);$('adminRefresh').onclick=()=>action(load);
+function emailAction(id, send) {
+  $(id).onclick = async () => {
+    const field = $('auth').elements.email;
+    if (!field.reportValidity()) return;
+    $('forgot').disabled = $('resend').disabled = true;
+    const purpose = id === 'forgot' ? 'password reset' : 'confirmation';
+    accountMessage('Requesting a ' + purpose + ' link…');
+    try {
+      const {error} = await send(field.value.trim());
+      if (error?.status === 429) {
+        accountMessage('Please wait a few minutes before requesting another link.');
+      } else if (error && (!error.status || error.status >= 500)) {
+        accountMessage('The email service is temporarily unavailable. Please try again.');
+      } else {
+        accountMessage('If this address is eligible, check your inbox and spam folder for a ' + purpose + ' link.');
+      }
+    } catch {
+      accountMessage('Could not request the link. Check your connection and try again.');
+    } finally {
+      $('forgot').disabled = $('resend').disabled = false;
+    }
+  };
+}
+emailAction('forgot', email => db.auth.resetPasswordForEmail(email, {redirectTo}));
+emailAction('resend', email => db.auth.resend({type: 'signup', email, options: {emailRedirectTo: redirectTo}}));
+
+$('reset').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('button');
+  if (submit.disabled || !recovering || !user) return;
+  const password = form.elements.password.value;
+  if (password !== form.elements.confirm.value) {
+    feedback('resetStatus', 'The passwords do not match. Enter the same password twice.');
+    form.elements.confirm.focus();
+    return;
+  }
+  submit.disabled = true;
+  feedback('resetStatus', 'Updating password…');
+  let updated = false;
+  try {
+    const result = await db.auth.updateUser({password});
+    if (result.error) {
+      feedback('resetStatus', result.error.code === 'same_password'
+        ? 'Choose a password different from your current one.'
+        : 'Could not update your password. Try a different password or sign out and request a new link.');
+      return;
+    }
+    updated = true;
+    form.reset();
+    check(await db.auth.signOut());
+    session(null);
+    msg('');
+    accountMessage('Password updated. Sign in with your new password.');
+  } catch {
+    feedback('resetStatus', updated
+      ? 'Password updated. Use Sign out above before signing back in.'
+      : 'Could not confirm the update. Check your connection and try again.');
+  } finally {
+    submit.disabled = false;
+  }
+};
+
+if (accountLink === 'invalid') {
+  accountMessage('This link is invalid or expired. Enter your email below and request a new reset or confirmation link.');
+}
+let authEventVersion = 0;
+let initialLink = accountLink;
+db.auth.onAuthStateChange((event, current) => {
+  if (event === 'PASSWORD_RECOVERY') {
+    recovering = true;
+    if (current?.user) sessionStorage.setItem('pb-recovery-user', current.user.id);
+  }
+  if (event === 'SIGNED_OUT') recovering = false;
+  const version = ++authEventVersion;
+  setTimeout(() => {
+    if (version !== authEventVersion) return;
+    session(current);
+    if (current && initialLink === 'signup') msg('Email confirmed. You are signed in.');
+    if (current) initialLink = null;
+  }, 0);
+});
