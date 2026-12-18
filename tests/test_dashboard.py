@@ -1,0 +1,109 @@
+"""Offline role and workflow tests. Run with Python Playwright and Chromium."""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+import os
+root=Path(__file__).resolve().parent
+if root.name=='tests':root=root.parent
+mock="""
+let eventHandler;
+const changes=[];
+const org={id:'org',kind:'retailer',name:'Fictional store',verified:true};
+window.login=(role,verified=true)=>{
+  org.kind=role;org.verified=verified;
+  window.role=role;
+  eventHandler('SIGNED_IN',{user:{id:'test',email:'fictional@example.invalid'}});
+};
+window.fail=false;
+window.empty=false;
+const db={
+ auth:{onAuthStateChange(fn){eventHandler=fn},signOut(){eventHandler('SIGNED_OUT',null);return {data:{}}},
+ mfa:{getAuthenticatorAssuranceLevel(){return {data:{currentLevel:window.level}}}}},
+ from(table){
+   let write=false;
+   const q={eq(){return q},is(){return q},order(){return q},select(){return q},maybeSingle(){return q},
+     update(d){changes.push([table,d]);write=true;return q},
+     insert(d){return this.update(d)},
+     then(resolve){
+       const business=['courier','retailer'].includes(window.role);
+       const rows={platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
+        memberships:business?[{organization_id:'org'}]:[],
+        organizations:business||window.role==='admin'?[org]:[],
+        assignable_couriers:[{id:'partner',name:'Fictional delivery'}],
+        shipments:[{id:'s',recipient_id:'test',retailer_id:'org',courier_id:window.role==='courier'?'org':null,reference:'TEST-101'}],
+        delivery_requests:[{id:'r',shipment_id:'s',status:'pending',instruction:'Leave at front desk'},
+          {id:'z',shipment_id:'foreign',status:'pending',instruction:'Outside scope'}]};
+       resolve(window.fail?{error:{}}:{data:write?(window.empty?[]:[{id:'r'}]):rows[table]});
+     }};
+   return q;
+ }
+};
+"""
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
+    page=browser.new_page(viewport={'width':360,'height':800})
+    page.set_default_timeout(3000)
+    errors=[]
+    page.on('pageerror',lambda e: errors.append(str(e)))
+    code=mock+'\n'+'\n'.join((root/'app.js').read_text().splitlines()[2:])+'\nwindow.changes=changes;'
+    def serve(route):
+        if route.request.url=='https://test.invalid/':route.fulfill(content_type='text/html',body=(root/'index.html').read_text())
+        elif route.request.url=='https://test.invalid/app.js':route.fulfill(content_type='text/javascript',body=code)
+        else:route.abort()
+    page.route('**/*',serve)
+    page.goto('https://test.invalid/')
+    def expect(text):
+        page.get_by_text(text,exact=True).first.wait_for()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'),text
+        assert 'Outside scope' not in page.locator('body').inner_text()
+    def click(text):page.get_by_role('button',name=text,exact=True).click()
+    def absent(selector):assert not page.locator(selector).first.is_visible(),selector
+    def login(role):page.evaluate('r=>login(r)',role)
+    login('recipient')
+    expect('Recipient dashboard')
+    absent('#shipments textarea')
+    absent('#admin')
+    page.on('dialog',lambda dialog:dialog.accept())
+    click('Withdraw request')
+    expect('Request withdrawn.')
+    assert page.evaluate('changes.at(-1)[1]')=={'status':'withdrawn'}
+    login('retailer')
+    expect('Retailer dashboard')
+    absent('#profileCard')
+    absent('#requests button')
+    page.locator('#shipments select').select_option('partner')
+    page.locator('#shipments button').click()
+    expect('Saved.')
+    assert page.evaluate('changes.at(-1)[1]')=={'courier_id':'partner'}
+    login('courier')
+    expect('Courier dashboard')
+    absent('#retailerTools form')
+    page.locator('#requests select').select_option('too_late')
+    click('Reject')
+    expect('Request rejected.')
+    assert page.evaluate('changes.at(-1)[1]')=={'status':'rejected','decline_reason':'too_late'}
+    page.evaluate('window.empty=true')
+    click('Accept')
+    expect('No change. Check the latest request status.')
+    page.evaluate("login('retailer',false)")
+    expect('Business verification pending')
+    absent('#requests')
+    absent('#shipments')
+    page.evaluate("window.level='aal1';login('admin')")
+    expect('Set up or verify authenticator')
+    absent('#adminTools form')
+    absent('#workspace')
+    page.evaluate("window.level='aal2';login('admin')")
+    expect('Register business')
+    page.evaluate('window.fail=true')
+    page.locator('#adminRefresh').click()
+    expect('Unable to load your dashboard')
+    absent('#admin')
+    page.evaluate("window.fail=false;login('recipient')")
+    expect('Recipient dashboard')
+    click('Sign out')
+    expect('Account access')
+    assert not page.locator('#requests').inner_text()
+    assert not page.locator('#profile input').input_value()
+    assert not errors,errors
+    print('PASS mobile role isolation, MFA controls, assignment, withdrawal, rejection, stale write, failed refresh, logout')
+    browser.close()
