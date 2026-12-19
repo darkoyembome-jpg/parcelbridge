@@ -1,10 +1,10 @@
 -- Read-only deployment checks. No user identity is supplied.
 begin read only;
 select
-  (select count(*)=9 and bool_and(relrowsecurity)
+  (select count(*)=10 and bool_and(relrowsecurity)
    from pg_class where relnamespace='public'::regnamespace and relname in
    ('shipments','profiles','organizations','memberships','platform_admins',
-    'parcel_approvals','delivery_requests','locker_receipts','notification_reads')) as all_tables_protected,
+    'parcel_approvals','delivery_requests','locker_receipts','notification_reads','pilot_invoice_tests')) as all_tables_protected,
   not exists(select from pg_class where relnamespace='public'::regnamespace
     and relkind in ('r','v') and (has_any_column_privilege('anon',oid,'SELECT,INSERT,UPDATE')
       or has_table_privilege('anon',oid,'DELETE,TRUNCATE'))) as no_anonymous_access,
@@ -69,5 +69,13 @@ select
     and not has_column_privilege('authenticated','public.notification_reads','read_at','INSERT,UPDATE')
     and not has_any_column_privilege('authenticated','public.notification_reads','UPDATE')
     and not has_table_privilege('authenticated','public.notification_reads','DELETE')
-    as read_markers_protected;
+    as read_markers_protected,
+  (select count(*)=3 from pg_policies where schemaname='public' and tablename='pilot_invoice_tests')
+    and exists(select from pg_trigger where tgrelid='public.pilot_invoice_tests'::regclass
+      and tgname='guard_test_invoice' and tgenabled='O') as test_invoice_guard,
+  not has_column_privilege('authenticated','public.pilot_invoice_tests','amount_cents','INSERT,UPDATE')
+    and not has_column_privilege('authenticated','public.pilot_invoice_tests','retailer_id','UPDATE')
+    and not has_column_privilege('authenticated','public.pilot_invoice_tests','shared_at','INSERT,UPDATE')
+    and not has_table_privilege('authenticated','public.pilot_invoice_tests','DELETE')
+    as test_invoice_fields_protected;
 rollback;
