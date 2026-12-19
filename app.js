@@ -63,6 +63,88 @@ async function createShipment(d){
   return true;
 }
 
+function responseTime(seconds){
+  if(seconds===null)return 'No data';
+  if(seconds<60)return '< 1 min';
+  const minutes=Math.round(seconds/60);
+  if(minutes<60)return minutes+' min';
+  const hours=Math.floor(minutes/60);
+  if(hours>=24)return Math.floor(hours/24)+' d '+hours%24+' h';
+  return hours+' h '+minutes%60+' min';
+}
+
+function renderMetrics(org,stale){
+  const panel=$('metrics');
+  node('h2','Delivery changes',panel);
+  const controls=node('div','',panel);
+  controls.className='actions';
+  const month=node('input','',node('label','Request month (UTC)',controls));
+  month.type='month';
+  month.placeholder='YYYY-MM';
+  const result=node('div','',panel);
+  result.setAttribute('aria-live','polite');
+  let version=0;
+  async function display(period){
+    const stamp=++version;
+    if(stale())return;
+    result.replaceChildren();
+    if(period!=='all'&&!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)){
+      node('p','Enter a month as YYYY-MM.',result);
+      return;
+    }
+    node('p','Loading delivery changes…',result);
+    try{
+      const data=check(await db.from('retailer_request_metrics').select(
+        'retailer_id,period_key,total,parcels,pending,unassigned,withdrawn,accepted,rejected,timed,median_seconds'
+      ).eq('retailer_id',org.id).eq('period_key',period).maybeSingle());
+      if(stale()||stamp!==version)return;
+      result.replaceChildren();
+      node('h3',period==='all'?'All requests':'Submitted in '+period+' · UTC',result);
+      if(data===null){
+        node('p','No delivery changes requested in this period.',result);
+        return;
+      }
+      const {total,parcels,pending,unassigned,withdrawn,accepted,rejected,timed,median_seconds}=data;
+      const valid=v=>Number.isSafeInteger(v)&&v>=0;
+      const decisions=accepted+rejected;
+      if(data.retailer_id!==org.id||data.period_key!==period||
+        ![total,parcels,pending,unassigned,withdrawn,accepted,rejected,timed].every(valid)||
+        !parcels||parcels>total||unassigned>pending||pending+withdrawn+decisions!==total||
+        timed>decisions||(timed?!valid(median_seconds):median_seconds!==null))throw Error();
+      const grid=node('div','',result);
+      grid.className='metric-grid';
+      function tile(label,value,detail){
+        const box=node('div','',grid);
+        node('span',label,box);
+        node('strong',String(value),box);
+        node('small',detail,box);
+      }
+      tile('Change requests',total,parcels===1?'1 parcel':parcels+' parcels');
+      tile('Awaiting a decision',pending,(pending-unassigned)+' with a courier · '+unassigned+' unassigned');
+      tile('Acceptance rate',decisions?(accepted*100/decisions).toFixed(1)+'%':'No decisions',
+        accepted+' accepted · '+rejected+' rejected');
+      tile('Median response',responseTime(median_seconds),timed+' of '+decisions+' decisions timed');
+      if(unassigned){
+        const alert=node('p','Assign a courier under Assigned shipments for '+unassigned+
+          (unassigned===1?' pending request.':' pending requests.'),result);
+        alert.className='notice';
+      }
+      node('p','Withdrawn requests · '+withdrawn,result);
+      const details=node('details','',result);
+      node('summary','How these numbers are calculated',details);
+      node('p','Requests are grouped by submission month and show their current status. Revisions count as separate requests. Acceptance is the share of accepted requests among courier decisions.',details);
+      node('p','Response time starts when both the request and the courier assignment exist. The median is the middle response time. Decisions with missing timestamps are excluded. Acceptance does not confirm delivery.',details);
+    }catch{
+      if(stale()||stamp!==version)return;
+      result.replaceChildren();
+      node('p','Delivery metrics unavailable. Refresh the workspace to retry.',result);
+    }
+  }
+  month.onchange=()=>display(month.value||'all');
+  button(controls,'All time',()=>{month.value='';return display('all')}).className='secondary';
+  return display('all');
+}
+
 function renderStatement(org,stale){
   const panel=$('statement');
   node('h2','Locker settlement preview',panel);
@@ -238,7 +320,7 @@ async function renderDashboard(){
   const stale=()=>n!==generation||user?.id!==u.id;
   // Hide old controls before rechecking access, including failed refreshes.
   $('workspace').hidden=$('admin').hidden=true;
-  for(const id of ['statement','lockers','approval','adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
+  for(const id of ['metrics','statement','lockers','approval','adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
     $(id).replaceChildren();
   $('profile').reset();
   const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));
@@ -312,6 +394,7 @@ async function renderDashboard(){
       $('profile').elements[k].value=p?.[k]??(k==='locale'?'en':'');
   }
   if(role==='retailer'){
+    void renderMetrics(org,stale);
     node('p','Your retailer ID · '+org.id,$('retailerTools'));
     node('p','Give this ID and the exact parcel reference to the recipient. Ask them to create a one-time code in their dashboard.', $('retailerTools'));
     entryForm($('retailerTools'),'Create shipment',[
@@ -433,7 +516,7 @@ async function renderDashboard(){
 function renderMfa(assurance,u,n){const panel=$('mfaPanel');panel.replaceChildren();if(assurance.currentLevel==='aal2'){node('p','Two-factor authentication active.',panel);return;}node('h2','Administrator security',panel);button(panel,'Set up or verify authenticator',async()=>{const factors=check(await db.auth.mfa.listFactors());if(user?.id!==u.id||generation!==n)return;let factor=factors.totp.find(x=>x.status==='verified');panel.replaceChildren();if(!factor){const enrolled=check(await db.auth.mfa.enroll({factorType:'totp',friendlyName:'ParcelBridge administrator'}));if(user?.id!==u.id||generation!==n)return;factor=enrolled;node('p','Add this setup key manually in your authenticator app. Keep it private.',panel);node('code',enrolled.totp.secret,panel);}const f=document.createElement('form');panel.append(f);const l=node('label','Six-digit authenticator code',f),input=document.createElement('input');input.required=true;input.inputMode='numeric';input.autocomplete='one-time-code';input.pattern='[0-9]{6}';l.append(input);const b=node('button','Verify code',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{if(user?.id!==u.id||generation!==n)return;b.disabled=true;try{check(await db.auth.mfa.challengeAndVerify({factorId:factor.id,code:input.value}));panel.replaceChildren();msg('Two-factor verification completed.');await load()}finally{b.disabled=false}})};});}
 function entryForm(parent,title,fields,submit,label='Save'){node('h2',title,parent);const f=document.createElement('form');parent.append(f);for(const [name,label,options] of fields){const l=node('label',label,f),i=document.createElement(options?'select':'input');i.name=name;i.required=true;if(options){for(const [value,text] of options){const o=node('option',text,i);o.value=value}}else i.maxLength=100;if(name==='link_code'){i.autocomplete='off';i.spellcheck=false}l.append(i)}const b=node('button',label,f);f.onsubmit=e=>{e.preventDefault();action(async()=>{b.disabled=true;try{if(await submit(Object.fromEntries(new FormData(f)))===false)return;msg('Saved.');await load()}finally{b.disabled=false}})}}
 function renderAdminTools(assurance,orgs){const p=$('adminTools');p.replaceChildren();if(assurance.currentLevel!=='aal2')return;const opts=orgs.map(o=>[o.id,o.name]);entryForm(p,'Register business',[['name','Business name'],['kind','Business type',[['retailer','Retailer'],['courier','Courier']]]],async d=>check(await db.from('organizations').insert(d)));if(opts.length)entryForm(p,'Assign existing account',[['organization_id','Business',opts],['user_id','Account UUID']],async d=>check(await db.from('memberships').insert(d)));const retailers=orgs.filter(o=>o.verified&&o.kind==='retailer').map(o=>[o.id,o.name]);const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(retailers.length)entryForm(p,'Create assigned shipment',[['link_code','One-time parcel code'],['reference','Parcel reference'],['retailer_id','Retailer',retailers],['courier_id','Courier',[['none','Not assigned'],...couriers]]],createShipment);}
-function session(s){$('statement').replaceChildren();$('lockers').replaceChildren();$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
+function session(s){$('metrics').replaceChildren();$('statement').replaceChildren();$('lockers').replaceChildren();$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
 $('start').onclick=()=>$('account').scrollIntoView({behavior:'smooth'});$('auth').onsubmit=e=>{e.preventDefault();const f=e.currentTarget, data=new FormData(f), signup=e.submitter?.value==='signup';action(async()=>{for(const b of f.querySelectorAll('button'))b.disabled=true;try{const credentials={email:data.get('email'),password:data.get('password')};const result=check(await (signup?db.auth.signUp({...credentials,options:{emailRedirectTo:redirectTo}}):db.auth.signInWithPassword(credentials)));f.reset();msg(signup&&!result.session?'Check your email to confirm your account.':'Signed in.')}finally{for(const b of f.querySelectorAll('button'))b.disabled=false}})};
 $('profile').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);action(async()=>{const id=user.id;const values={display_name:f.get('display_name'),preferences:f.get('preferences'),locale:f.get('locale')};const existing=check(await db.from('profiles').select('user_id').eq('user_id',id).maybeSingle());
 if(user?.id!==id)return;
