@@ -27,6 +27,20 @@ function client(id,org){
         }
       };
       function execute(){
+        if(table==='locker_statements'){
+          assert.equal(org.kind,'courier');
+          const {courier_id,period_key}=Object.fromEntries(filters);
+          assert.equal(courier_id,org.id);
+          assert.ok(period_key);
+          if(state.wrongOrg)return {data:{courier_id:'someone-else',period_key,partners:[]}};
+          const rows=state.receipts.filter(r=>r.status==='confirmed'&&
+            [r.host_id,r.sender_id].includes(org.id)&&(period_key==='all'||period_key==='2026-12'));
+          if(!rows.length)return {data:null};
+          const partners=rows.map(r=>org.id===r.host_id?
+            {id:r.sender_id,name:r.sender_name,earned:r.fee_cents,owed:0,confirmed:1}:
+            {id:r.host_id,name:r.host_name,owed:r.fee_cents,earned:0,confirmed:1});
+          return {data:{courier_id,period_key,partners}};
+        }
         const data={
           profiles:{preferences:preference},memberships:org?[{organization_id:org.id,user_id:id}]:[],
           organizations:org?[org]:[],platform_admins:[],assignable_couriers:[courier],
@@ -173,8 +187,11 @@ async function run(){
   partner.ids.shipments.find('No shipments assigned yet.');
   unrelated.ids.lockers.find('No locker receipts yet.');
   assert.ok(!partner.ids.lockers.all.some(x=>x.textContent.includes('Use the agreed partner locker')));
+  partner.ids.statement.find('No confirmed locker handoffs for this period.');
   await partner.ids.lockers.find('Decline receipt').onclick();
   assert.equal(state.receipts[0].status,'declined');
+  await partner.flush();
+  partner.ids.statement.find('No confirmed locker handoffs for this period.');
   await driver.refresh();
   await send();
   assert.equal(state.receipts.length,2);
@@ -182,6 +199,28 @@ async function run(){
   await partner.ids.lockers.find('Confirm receipt').onclick();
   assert.equal(state.receipts[0].status,'confirmed');
   await driver.refresh();
+  await driver.flush();
+  driver.ids.statement.find('Net to pay · €1.20');
+  partner.ids.statement.find('Net to receive · €1.20');
+  driver.ids.statement.find('Partner lockers');
+  partner.ids.statement.find('Test courier');
+  await unrelated.refresh();await unrelated.flush();
+  unrelated.ids.statement.find('No confirmed locker handoffs for this period.');
+  const month=driver.ids.statement.all.find(x=>x.type==='month');
+  month.value='2026-11';
+  await month.onchange();
+  driver.ids.statement.find('No confirmed locker handoffs for this period.');
+  assert.ok(!driver.ids.statement.all.some(x=>x.textContent.includes('€1.20')));
+  month.value='2026-12';
+  await month.onchange();
+  driver.ids.statement.find('2026-12 · UTC');
+  driver.ids.statement.find('Net to pay · €1.20');
+  state.wrongOrg=true;
+  await driver.ids.statement.find('All time').onclick();
+  driver.ids.statement.find('Statement unavailable. Refresh the workspace to retry.');
+  state.wrongOrg=false;
+  await driver.ids.statement.find('All time').onclick();
+  driver.ids.statement.find('Confirmed handoffs · 1');
   for(const c of [driver,partner]){
     c.ids.lockers.find('Simulated service fee · €1.20');
     assert.ok(!c.ids.lockers.all.some(x=>x.tag==='form'||x.textContent==='Confirm receipt'));
@@ -189,11 +228,12 @@ async function run(){
   for(const c of [recipient,retailer]){
     await c.refresh();
     assert.equal(c.ids.lockers.children.length,0);
+    assert.equal(c.ids.statement.children.length,0);
   }
   await other.refresh();
   other.ids.shipments.find('No shipments assigned yet.');
   other.ids.requests.find('No delivery requests yet.');
   assert.deepEqual(errors,[]);
-  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance, unrelated recipient, partner permission, host isolation, decline, retry and simulated fee');
+  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance, unrelated recipient, partner permission, host isolation, decline, retry, fee, monthly statements and wrong-account rejection');
 }
 run().catch(e=>{console.error(e);process.exitCode=1});
