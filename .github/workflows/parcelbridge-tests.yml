@@ -6,6 +6,7 @@ on:
       - app.js
       - index.html
       - 'tests/**'
+      - 'supabase/migrations/**'
       - .github/workflows/parcelbridge-tests.yml
 permissions:
   contents: read
@@ -32,3 +33,14 @@ jobs:
           "$RUNNER_TEMP/pw/bin/playwright" install chromium --only-shell
       - name: Test dashboard in Chromium with fictional data
         run: '"$RUNNER_TEMP/pw/bin/python" tests/test_dashboard.py'
+      - name: Test account boundaries in temporary PostgreSQL
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d)"
+          export PGDATA="$PGHOST/cluster"
+          initdb -D "$PGDATA" --auth-local=trust --auth-host=reject >/dev/null
+          pg_ctl -D "$PGDATA" -o "-k $PGHOST -c listen_addresses=''" -l "$PGHOST/pg.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop' EXIT
+          createdb parcelbridge_ci
+          psql -X -q -v ON_ERROR_STOP=1 -d parcelbridge_ci -f tests/isolated_roles.sql
