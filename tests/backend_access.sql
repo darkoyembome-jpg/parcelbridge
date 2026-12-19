@@ -41,5 +41,11 @@ select
   not has_column_privilege('authenticated','public.locker_receipts','fee_cents','INSERT,UPDATE')
     and not has_column_privilege('authenticated','public.locker_receipts','host_id','UPDATE')
     and not has_column_privilege('authenticated','public.locker_receipts','status','INSERT')
-    as receipt_fields_protected;
+    as receipt_fields_protected,
+  exists(select from pg_class where oid='public.locker_statements'::regclass
+    and reloptions @> array['security_invoker=true','security_barrier=true'])
+    and not has_any_column_privilege('anon','public.locker_statements','SELECT')
+    and has_table_privilege('authenticated','public.locker_statements','SELECT')
+    and not has_table_privilege('authenticated','public.locker_statements','INSERT,UPDATE,DELETE')
+    as statements_read_only;
 rollback;
