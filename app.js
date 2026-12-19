@@ -63,6 +63,114 @@ async function createShipment(d){
   return true;
 }
 
+const testStates={
+  draft:['Draft','Entwurf'],shared_test:['Shared in test account','Im Testkonto sichtbar'],
+  paid_test:['Payment simulated','Zahlung simuliert'],void_test:['Voided','Storniert']
+};
+function drawTestInvoice(parent,row,german=false){
+  const tr=(en,de)=>german?de:en;
+  const stamp=new Date(row.starts_on+'T12:00:00Z');
+  const date=d=>d.toLocaleDateString(german?'de-DE':'en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'});
+  const start=date(stamp);
+  stamp.setUTCDate(stamp.getUTCDate()+29);
+  const end=date(stamp);
+  const card=node('article','',parent);
+  card.className='invoice-paper';
+  node('strong','ParcelBridge',card);
+  node('h3',tr('Test invoice','Testrechnung'),card);
+  node('p',tr('SIMULATION ONLY · NO PAYMENT DUE','NUR ZUR SIMULATION · KEINE ZAHLUNG FÄLLIG'),card).className='test-only';
+  node('small','TEST-'+row.id,card);
+  node('p',tr('Retailer · ','Händler · ')+row.retailer_name,card);
+  node('p',tr('Status · ','Status · ')+testStates[row.status][german?1:0],card);
+  node('p',tr('Pilot access · 30 days','Pilotzugang · 30 Tage'),card);
+  node('small',start+' – '+end,card);
+  const money=n=>new Intl.NumberFormat(german?'de-DE':'en-IE',{style:'currency',currency:'EUR'}).format(n/100);
+  node('p',tr('Example price · ','Beispielpreis · ')+money(row.amount_cents),card);
+  node('strong',tr('Amount due · ','Zahlbetrag · ')+money(0),card);
+  node('small',tr('For testing only. No payment or tax document is issued.','Nur für Tests. Kein Zahlungsbeleg und keine steuerliche Rechnung.'),card);
+  return card;
+}
+function printTestInvoice(row,german){
+  const out=$('printInvoice');
+  out.replaceChildren();
+  drawTestInvoice(out,row,german);
+  document.body.classList.add('invoice-print');
+  try{window.print()}finally{
+    document.body.classList.remove('invoice-print');
+    out.replaceChildren();
+  }
+}
+async function renderBilling({admin=false,orgs,stale}){
+  const panel=$(admin?'adminBilling':'storeBilling');
+  panel.replaceChildren();
+  node('h2','Manual invoice test',panel);
+  node('p','€99 example for a 30-day pilot. No email, money transfer or subscription.',panel);
+  const info=node('p','',panel);
+  info.setAttribute('role','status');
+  let rows;
+  try{
+    let q=db.from('pilot_invoice_tests').select('id,retailer_id,retailer_name,amount_cents,starts_on,status,shared_at,created_at')
+      .order('created_at',{ascending:false});
+    if(!admin)q=q.eq('retailer_id',orgs[0].id);
+    rows=check(await q);
+    if(stale())return;
+    if(!Array.isArray(rows)||rows.some(r=>!Object.hasOwn(testStates,r.status)||r.amount_cents!==9900||
+      (!admin&&(r.retailer_id!==orgs[0].id||!r.shared_at||r.status==='draft'))))throw Error();
+  }catch{
+    if(!stale())info.textContent='Test invoices unavailable. Refresh to retry.';
+    return;
+  }
+  async function change(row,status,question){
+    if(!admin||stale()||!confirm(question))return;
+    const result=await db.from('pilot_invoice_tests').update({status})
+      .eq('id',row.id).eq('status',row.status).select('id');
+    if(stale())return;
+    if(result.error||result.data?.length!==1){
+      info.textContent='No change confirmed. Refresh and check the current status.';
+      return;
+    }
+    await load();
+  }
+  if(admin){
+    const open=new Set(rows.filter(r=>['draft','shared_test'].includes(r.status)).map(r=>r.retailer_id));
+    const choices=orgs.filter(o=>o.kind==='retailer'&&o.verified&&!open.has(o.id));
+    if(choices.length){
+      entryForm(panel,'New test invoice',[['retailer_id','Verified test retailer',
+        [['','Choose a store'],...choices.map(o=>[o.id,o.name+' · '+o.id.slice(0,8)])]]],async d=>{
+        if(stale()||!choices.some(o=>o.id===d.retailer_id))return false;
+        const result=await db.from('pilot_invoice_tests').insert({retailer_id:d.retailer_id});
+        if(result.error){
+          info.textContent='Draft not confirmed. Refresh to check for an existing test invoice.';
+          return false;
+        }
+      },'Create test draft');
+    }else if(!rows.length)node('p','A verified test retailer is required.',panel);
+  }
+  if(!rows.length)node('p','No test invoices yet.',panel);
+  for(const row of rows){
+    const preview=node('div','',panel);
+    let german=false;
+    const render=()=>{preview.replaceChildren();drawTestInvoice(preview,row,german)};
+    render();
+    const actions=node('div','',panel);
+    actions.className='actions';
+    const lang=button(actions,'Deutsch',async()=>{
+      german=!german;
+      lang.textContent=german?'English':'Deutsch';
+      render();
+    });
+    lang.className='secondary';
+    button(actions,'Print test copy',async()=>{if(!stale())printTestInvoice(row,german)}).className='secondary';
+    if(!admin)continue;
+    if(row.status==='draft')button(actions,'Show in test account',()=>change(row,'shared_test',
+      'Show this sample in the test dashboard for '+row.retailer_name+'? No email will be sent.'));
+    if(row.status==='shared_test')button(actions,'Simulate payment',()=>change(row,'paid_test',
+      'Mark the example as paid in the simulation? No money will move.'));
+    if(row.status==='draft'||row.status==='shared_test')button(actions,'Void test invoice',()=>change(row,'void_test',
+      'Void this test record? This closes it permanently.')).className='secondary';
+  }
+}
+
 const updateNames={
   linked:'Parcel linked',assigned:'Courier assigned',
   request_pending:'Delivery change requested',request_accepted:'Instruction accepted',
@@ -416,7 +524,7 @@ async function renderDashboard(){
   const stale=()=>n!==generation||user?.id!==u.id;
   // Hide old controls before rechecking access, including failed refreshes.
   $('workspace').hidden=$('admin').hidden=true;
-  for(const id of ['metrics','statement','lockers','approval','adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
+  for(const id of ['adminBilling','storeBilling','metrics','statement','lockers','approval','adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
     $(id).replaceChildren();
   $('profile').reset();
   const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));
@@ -432,6 +540,7 @@ async function renderDashboard(){
     if(stale())return;
     if(!orgs.length)node('p','No businesses registered yet.',$('adminOrgs'));
     renderAdminTools(assurance,orgs);
+    void renderBilling({admin:true,orgs,stale});
     {
       const shipments=check(await db.from('shipments').select('id,reference,courier_id').is('courier_id',null));if(n!==generation||user?.id!==u.id)return;const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(shipments.length&&couriers.length)entryForm($('adminTools'),'Assign unassigned shipment',[['id','Shipment',shipments.map(s=>[s.id,s.reference])],['courier_id','Courier',couriers]],async d=>{const rows=check(await db.from('shipments').update({courier_id:d.courier_id}).eq('id',d.id).is('courier_id',null).select('id'));if(rows.length!==1)throw Error('Shipment was not assigned. Refresh and retry.');});}for(const org of orgs){const a=node('article','',$('adminOrgs'));node('strong',org.name+' · '+org.kind,a);node('p',org.verified?'Verified':'Pending',a);if(org.verified && org.kind==='courier' && assurance.currentLevel==='aal2'){
     button(a,org.listed_for_assignment?'Remove from retailer directory':'List for retailer assignment',async()=>{
@@ -503,6 +612,7 @@ async function renderDashboard(){
   }
   if(role==='retailer'){
     void renderMetrics(org,stale);
+    void renderBilling({orgs:[org],stale});
     node('p','Your retailer ID · '+org.id,$('retailerTools'));
     node('p','Give this ID and the exact parcel reference to the recipient. Ask them to create a one-time code in their dashboard.', $('retailerTools'));
     entryForm($('retailerTools'),'Create shipment',[
@@ -647,7 +757,7 @@ function session(s){
   stopInbox();
   $('workspace').hidden=$('admin').hidden=$('adminBusinesses').hidden=true;
   $('profileCard').hidden=$('businessCard').hidden=true;
-  for(const id of ['metrics','statement','lockers','approval','adminTools','retailerTools','mfaPanel',
+  for(const id of ['adminBilling','storeBilling','metrics','statement','lockers','approval','adminTools','retailerTools','mfaPanel',
       'adminOrgs','shipments','requests','business','identity'])$(id).replaceChildren();
   $('workspaceTitle').textContent='Your workspace';
   $('profile').reset();
