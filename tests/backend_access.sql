@@ -1,0 +1,31 @@
+-- Read-only deployment checks. No user identity is supplied.
+begin read only;
+select
+  (select count(*)=8 and bool_and(relrowsecurity)
+   from pg_class where relnamespace='public'::regnamespace and relname in
+   ('shipments','profiles','organizations','memberships','platform_admins',
+    'parcel_approvals','delivery_requests','locker_receipts')) as all_tables_protected,
+  not exists(select from pg_class where relnamespace='public'::regnamespace
+    and relkind in ('r','v') and (has_any_column_privilege('anon',oid,'SELECT,INSERT,UPDATE')
+      or has_table_privilege('anon',oid,'DELETE,TRUNCATE'))) as no_anonymous_access,
+  not has_column_privilege('authenticated','public.shipments','recipient_id','INSERT,UPDATE')
+    and has_column_privilege('authenticated','public.shipments','link_code','INSERT')
+    as code_required,
+  not has_column_privilege('authenticated','public.parcel_approvals','expires_at','INSERT,UPDATE')
+    and not has_column_privilege('authenticated','public.parcel_approvals','code','INSERT,UPDATE')
+    as server_issued_codes,
+  not has_column_privilege('authenticated','public.delivery_requests','instruction','UPDATE')
+    and not has_column_privilege('authenticated','public.delivery_requests','decided_by','INSERT,UPDATE')
+    and not has_column_privilege('authenticated','public.delivery_requests','status','INSERT')
+    and has_column_privilege('authenticated','public.delivery_requests','status','UPDATE')
+    as decision_columns_protected,
+  exists(select from pg_index where indexrelid='public.delivery_requests_one_pending_per_shipment'::regclass
+    and indisunique and indisvalid and pg_get_expr(indpred,indrelid) like '%pending%') as one_pending_request,
+  (select count(*)=3 from pg_trigger where tgenabled in ('O','A') and (tgrelid,tgname) in
+    (('public.parcel_approvals'::regclass,'prepare_parcel_approval'),
+     ('public.shipments'::regclass,'require_parcel_approval'),
+     ('public.delivery_requests'::regclass,'record_delivery_decision'))) as triggers_enabled,
+  (select count(*)=2 from pg_policies where schemaname='public' and permissive='RESTRICTIVE'
+    and (tablename,policyname) in (('shipments','exclusive_shipment_scope'),
+    ('delivery_requests','assigned_courier_only_decision'))) as role_restrictions_present;
+rollback;
