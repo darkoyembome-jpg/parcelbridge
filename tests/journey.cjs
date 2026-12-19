@@ -2,22 +2,22 @@
 // Tests the actual dashboard handlers and their API payloads. Does not emulate Postgres RLS.
 const assert=require('node:assert/strict');
 const harness=require('./harness.cjs');
-const state={approval:null,shipments:[],requests:[],receipts:[]};
+const state={events:[],reads:new Set(),approval:null,shipments:[],requests:[],receipts:[]};
 const store={kind:'retailer',id:'store',verified:true,name:'Test store'};
 const courier={kind:'courier',id:'partner',verified:true,name:'Test courier'};
 const host={...courier,id:'host',name:'Partner lockers'};
 const preference='Leave at reception';
 const errors=[];
 function client(id,org){
-  let onAuth;
+  let onAuth,poll;
   const db={
     auth:{onAuthStateChange(fn){onAuth=fn}},
     from(table){
       let operation='read',values;
-      const filters=[];
+      const filters=[];let start=0,end=0;
       const matches=row=>filters.every(([key,value])=>row[key]===value);
       const query={
-        select(){return query},order(){return query},maybeSingle(){return query},
+        range(a,b){start=a;end=b;return query},select(){return query},order(){return query},maybeSingle(){return query},
         eq(key,value){filters.push([key,value]);return query},
         is(key,value){return query.eq(key,value)},
         insert(data){operation='insert';values=data;return query},
@@ -27,6 +27,20 @@ function client(id,org){
         }
       };
       function execute(){
+        if(table==='notification_inbox'){
+          assert.equal(Object.fromEntries(filters).viewer_id,id);
+          if(state.failInbox)return {error:{code:'offline'}};
+          const rows=state.events.map(r=>({...r,is_read:state.reads.has(id+r.event_key)})).filter(matches);
+          if(state.wrongViewer)return {data:[{...rows[0],viewer_id:'other'}],count:1};
+          return {data:rows.slice(start,end+1),count:rows.length};
+        }
+        if(table==='notification_reads'){
+          assert.equal(operation,'insert');
+          assert.equal(values.user_id,id);
+          assert.ok(state.events.some(r=>r.viewer_id===id&&r.event_key===values.event_key));
+          state.reads.add(id+values.event_key);
+          return {data:null};
+        }
         if(table==='retailer_request_metrics'){
           assert.equal(org.kind,'retailer');
           const {retailer_id,period_key}=Object.fromEntries(filters);
@@ -120,9 +134,9 @@ function client(id,org){
       return query;
     }
   };
-  const {ids,flush}=harness('const db=window.backend;const changes=[];',{backend:db});
+  const {ids,flush}=harness('const db=window.backend;const changes=[];',{backend:db,setInterval(fn,ms){assert.equal(ms,60000);poll=fn;return 1},clearInterval(){poll=null}});
   onAuth('SIGNED_IN',{user:{id}});
-  return {ids,flush,refresh:()=>ids.refresh.onclick()};
+  return {ids,flush,poll:async()=>{poll();await flush()},refresh:()=>ids.refresh.onclick()};
 }
 async function submit(client,panel,values={}){
   const form=client.ids[panel].all.find(x=>x.tag==='form');
@@ -273,7 +287,43 @@ async function run(){
   await other.refresh();
   other.ids.shipments.find('No shipments assigned yet.');
   other.ids.requests.find('No delivery requests yet.');
+  recipient.ids.inbox.find('Delivery updates · 0 unread');
+  const event={viewer_id:'person',kind:'request_pending',label:'ABC',event_key:'request:abc:pending',occurred_at:'2026-12-19T13:00:00Z'};
+  state.events.push(event,{...event,viewer_id:'shop'});
+  await recipient.poll();await retailer.poll();
+  recipient.ids.inbox.find('Delivery change requested');
+  await recipient.ids.inbox.find('Mark read').onclick();
+  recipient.ids.inbox.find('Delivery updates · 0 unread');
+  await secondTab.poll();
+  secondTab.ids.inbox.find('You’re caught up.');
+  await retailer.poll();
+  retailer.ids.inbox.find('Delivery updates · 1 unread');
+  await recipient.ids.inbox.find('All updates').onclick();
+  recipient.ids.inbox.find('Read');
+  event.kind='request_accepted';event.event_key='request:abc:accepted';
+  await recipient.ids.inbox.find('Unread only').onclick();
+  recipient.ids.inbox.find('Instruction accepted');
+  for(let i=0;i<5;i++)state.events.push({...event,event_key:'shipment:'+i+':assigned',kind:'assigned',label:'Shipment '+i});
+  await recipient.poll();
+  recipient.ids.inbox.find('Delivery updates · 6 unread');
+  await recipient.ids.inbox.find('Older').onclick();
+  recipient.ids.inbox.find('Shipment 4');
+  await recipient.ids.inbox.find('Mark read').onclick();
+  recipient.ids.inbox.find('Delivery updates · 5 unread');
+  state.wrongViewer=true;
+  await recipient.poll();
+  recipient.ids.inbox.find('Delivery updates unavailable');
+  assert.ok(!recipient.ids.inbox.all.some(x=>x.textContent==='ABC'));
+  state.wrongViewer=false;
+  state.failInbox=true;
+  await recipient.poll();
+  recipient.ids.inbox.find('Use Check now to retry.');
+  state.failInbox=false;
+  await recipient.ids.inbox.find('Check now').onclick();
+  recipient.ids.inbox.find('Delivery updates · 5 unread');
+  await other.poll();
+  other.ids.inbox.find('You’re caught up.');
   assert.deepEqual(errors,[]);
-  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance, unrelated recipient, partner permission, host isolation, decline, retry, fee, monthly statements, retailer metrics, empty periods and wrong-account rejection');
+  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance, unrelated recipient, partner permission, host isolation, decline, retry, fee, monthly statements, retailer metrics, empty periods, wrong-account rejection, private read markers, polling, inbox pagination and recovery');
 }
 run().catch(e=>{console.error(e);process.exitCode=1});
