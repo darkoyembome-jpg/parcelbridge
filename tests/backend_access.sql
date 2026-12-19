@@ -1,10 +1,10 @@
 -- Read-only deployment checks. No user identity is supplied.
 begin read only;
 select
-  (select count(*)=8 and bool_and(relrowsecurity)
+  (select count(*)=9 and bool_and(relrowsecurity)
    from pg_class where relnamespace='public'::regnamespace and relname in
    ('shipments','profiles','organizations','memberships','platform_admins',
-    'parcel_approvals','delivery_requests','locker_receipts')) as all_tables_protected,
+    'parcel_approvals','delivery_requests','locker_receipts','notification_reads')) as all_tables_protected,
   not exists(select from pg_class where relnamespace='public'::regnamespace
     and relkind in ('r','v') and (has_any_column_privilege('anon',oid,'SELECT,INSERT,UPDATE')
       or has_table_privilege('anon',oid,'DELETE,TRUNCATE'))) as no_anonymous_access,
@@ -58,5 +58,16 @@ select
     and tgname='stamp_courier_assignment' and tgenabled='O')
     and not has_column_privilege('authenticated','public.shipments','courier_assigned_at','INSERT,UPDATE')
     and has_column_privilege('authenticated','public.shipments','courier_assigned_at','SELECT')
-    as assignment_time_protected;
+    as assignment_time_protected,
+  (select count(*)=2 and bool_and(reloptions @> array['security_invoker=true','security_barrier=true']
+      and has_table_privilege('authenticated',oid,'SELECT')
+      and not has_table_privilege('authenticated',oid,'INSERT,UPDATE,DELETE'))
+    from pg_class where relnamespace='public'::regnamespace and relname in ('notification_events','notification_inbox'))
+    as inbox_views_restricted,
+  (select count(*)=2 from pg_policies where schemaname='public' and tablename='notification_reads'
+    and policyname in ('read_own_markers','mark_visible_event'))
+    and not has_column_privilege('authenticated','public.notification_reads','read_at','INSERT,UPDATE')
+    and not has_any_column_privilege('authenticated','public.notification_reads','UPDATE')
+    and not has_table_privilege('authenticated','public.notification_reads','DELETE')
+    as read_markers_protected;
 rollback;
