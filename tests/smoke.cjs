@@ -24,9 +24,9 @@ async function run(){
   await ids.approval.find('Show one-time code').onclick();
   ids.approval.find('private-test-code');
   await ids.approval.find('Cancel code').onclick();
-  assert.equal(ctx.approval,null);
+  assert.equal(ctx.testApproval,null);
   assert.ok(!ids.approval.all.some(x=>x.tag==='code'));
-  ctx.approval={expires_at:new Date(0).toISOString(),code:'expired'};
+  ctx.testApproval={expires_at:new Date(0).toISOString(),code:'expired'};
   await ids.refresh.onclick();
   ids.approval.find('Clear expired code');
   assert.ok(!ids.approval.all.some(x=>x.textContent==='Show one-time code'));
