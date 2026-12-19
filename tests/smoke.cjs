@@ -62,18 +62,22 @@ async function run(){
   ctx.empty=true;
   await ids.requests.find('Accept').onclick();
   assert.match(ids.message.textContent,/No change/);
+  ids.inbox.find('Delivery updates · 0 unread');
   await login('retailer',false);
+  assert.equal(ids.inbox.children.length,0);
   assert.ok(ids.requests.parentElement.hidden && ids.shipments.parentElement.hidden);
   ctx.level='aal1';await login('admin');
   ids.mfaPanel.find('Set up or verify authenticator');
   assert.ok(ids.workspace.hidden && !ids.adminTools.children.length);
   ctx.level='aal2';await login('admin');
   ids.adminTools.find('Register business');
+  assert.equal(ids.inbox.children.length,0);
   ctx.fail=true;await ids.adminRefresh.onclick();
   assert.ok(ids.admin.hidden && !ids.adminTools.children.length);
   assert.equal(ids.workspaceTitle.textContent,'Unable to load your dashboard');
   ctx.fail=false;await login('recipient');
   await ids.logout.onclick();await flush();
+  assert.equal(ids.inbox.children.length,0);
   assert.ok(ids.workspace.hidden && !ids.requests.children.length && !ids.profile.elements.display_name.value);
   console.log('PASS simulated approval creation, hidden code, cancellation, expiry, link payload, recipient, retailer, courier, pending, admin MFA, stale update, failed refresh and sign-out');
 }
