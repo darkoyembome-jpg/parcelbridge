@@ -63,6 +63,79 @@ async function createShipment(d){
   return true;
 }
 
+function renderStatement(org,stale){
+  const panel=$('statement');
+  node('h2','Locker settlement preview',panel);
+  node('p','Simulated fees for confirmed handoffs only. No payments are due or processed.',panel);
+  const controls=node('div','',panel);
+  controls.className='actions';
+  const label=node('label','Confirmation month (UTC)',controls);
+  const month=node('input','',label);
+  month.type='month';
+  month.placeholder='YYYY-MM';
+  const result=node('div','',panel);
+  result.setAttribute('aria-live','polite');
+  let version=0;
+  const money=cents=>'€'+(cents/100).toFixed(2);
+  const balance=(earned,owed)=>earned===owed?'Balanced · €0.00':
+    earned>owed?'Net to receive · '+money(earned-owed):'Net to pay · '+money(owed-earned);
+  async function display(period){
+    const stamp=++version;
+    if(stale())return;
+    result.replaceChildren();
+    node('p','Loading statement…',result);
+    try{
+      const data=check(await db.from('locker_statements').select('courier_id,period_key,partners')
+        .eq('courier_id',org.id).eq('period_key',period).maybeSingle());
+      if(stale()||stamp!==version)return;
+      if(data!==null&&(data.courier_id!==org.id||data.period_key!==period||!Array.isArray(data.partners)))throw Error();
+      const partners=data?.partners||[];
+      let earned=0,owed=0,count=0;
+      const seen=new Set();
+      for(const row of partners){
+        if(!row.id||row.id===org.id||seen.has(row.id)||typeof row.name!=='string'||
+            ![row.earned,row.owed,row.confirmed].every(v=>Number.isSafeInteger(v)&&v>=0)||!row.confirmed)throw Error();
+        seen.add(row.id);
+        earned+=row.earned;owed+=row.owed;count+=row.confirmed;
+      }
+      if(![earned,owed,count].every(Number.isSafeInteger))throw Error();
+      result.replaceChildren();
+      node('h3',period==='all'?'All time':period+' · UTC',result);
+      if(!count){
+        node('p','No confirmed locker handoffs for this period.',result);
+        return;
+      }
+      const totals=node('div','',result);
+      totals.className='statement-totals';
+      node('strong',balance(earned,owed),totals);
+      node('p','Earned as host · '+money(earned),totals);
+      node('p','Owed as sender · '+money(owed),totals);
+      node('small','Confirmed handoffs · '+count,totals);
+      node('h3','By partner',result);
+      for(const row of partners){
+        const item=node('article','',result);
+        node('strong',row.name,item);
+        node('small','Partner ID · '+row.id,item);
+        node('p',balance(row.earned,row.owed),item);
+        node('small','Earned '+money(row.earned)+' · Owed '+money(row.owed)+' · Confirmed '+row.confirmed,item);
+      }
+    }catch{
+      if(stale()||stamp!==version)return;
+      result.replaceChildren();
+      node('p','Statement unavailable. Refresh the workspace to retry.',result);
+    }
+  }
+  month.onchange=()=>{
+    if(!month.value)return display('all');
+    if(/^\d{4}-(0[1-9]|1[0-2])$/.test(month.value))return display(month.value);
+    version++;
+    result.replaceChildren();
+    node('p','Enter a month as YYYY-MM.',result);
+  };
+  button(controls,'All time',()=>{month.value='';return display('all')}).className='secondary';
+  return display('all');
+}
+
 function renderLockers(org,receipts,shipments,latest,stale){
   const panel=$('lockers');
   node('h2','Partner locker receipts',panel);
@@ -165,7 +238,7 @@ async function renderDashboard(){
   const stale=()=>n!==generation||user?.id!==u.id;
   // Hide old controls before rechecking access, including failed refreshes.
   $('workspace').hidden=$('admin').hidden=true;
-  for(const id of ['lockers','approval','adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
+  for(const id of ['statement','lockers','approval','adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
     $(id).replaceChildren();
   $('profile').reset();
   const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));
@@ -225,6 +298,7 @@ async function renderDashboard(){
     if(!latest.has(item.shipment_id)||item.status==='pending')latest.set(item.shipment_id,item);
   }
   if(role==='courier'){
+    void renderStatement(org,stale);
     if(receipts.error)node('p','Locker receipts are unavailable. Refresh to retry.',$('lockers'));
     else renderLockers(org,receipts.data||[],byId,latest,stale);
   }
@@ -359,7 +433,7 @@ async function renderDashboard(){
 function renderMfa(assurance,u,n){const panel=$('mfaPanel');panel.replaceChildren();if(assurance.currentLevel==='aal2'){node('p','Two-factor authentication active.',panel);return;}node('h2','Administrator security',panel);button(panel,'Set up or verify authenticator',async()=>{const factors=check(await db.auth.mfa.listFactors());if(user?.id!==u.id||generation!==n)return;let factor=factors.totp.find(x=>x.status==='verified');panel.replaceChildren();if(!factor){const enrolled=check(await db.auth.mfa.enroll({factorType:'totp',friendlyName:'ParcelBridge administrator'}));if(user?.id!==u.id||generation!==n)return;factor=enrolled;node('p','Add this setup key manually in your authenticator app. Keep it private.',panel);node('code',enrolled.totp.secret,panel);}const f=document.createElement('form');panel.append(f);const l=node('label','Six-digit authenticator code',f),input=document.createElement('input');input.required=true;input.inputMode='numeric';input.autocomplete='one-time-code';input.pattern='[0-9]{6}';l.append(input);const b=node('button','Verify code',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{if(user?.id!==u.id||generation!==n)return;b.disabled=true;try{check(await db.auth.mfa.challengeAndVerify({factorId:factor.id,code:input.value}));panel.replaceChildren();msg('Two-factor verification completed.');await load()}finally{b.disabled=false}})};});}
 function entryForm(parent,title,fields,submit,label='Save'){node('h2',title,parent);const f=document.createElement('form');parent.append(f);for(const [name,label,options] of fields){const l=node('label',label,f),i=document.createElement(options?'select':'input');i.name=name;i.required=true;if(options){for(const [value,text] of options){const o=node('option',text,i);o.value=value}}else i.maxLength=100;if(name==='link_code'){i.autocomplete='off';i.spellcheck=false}l.append(i)}const b=node('button',label,f);f.onsubmit=e=>{e.preventDefault();action(async()=>{b.disabled=true;try{if(await submit(Object.fromEntries(new FormData(f)))===false)return;msg('Saved.');await load()}finally{b.disabled=false}})}}
 function renderAdminTools(assurance,orgs){const p=$('adminTools');p.replaceChildren();if(assurance.currentLevel!=='aal2')return;const opts=orgs.map(o=>[o.id,o.name]);entryForm(p,'Register business',[['name','Business name'],['kind','Business type',[['retailer','Retailer'],['courier','Courier']]]],async d=>check(await db.from('organizations').insert(d)));if(opts.length)entryForm(p,'Assign existing account',[['organization_id','Business',opts],['user_id','Account UUID']],async d=>check(await db.from('memberships').insert(d)));const retailers=orgs.filter(o=>o.verified&&o.kind==='retailer').map(o=>[o.id,o.name]);const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(retailers.length)entryForm(p,'Create assigned shipment',[['link_code','One-time parcel code'],['reference','Parcel reference'],['retailer_id','Retailer',retailers],['courier_id','Courier',[['none','Not assigned'],...couriers]]],createShipment);}
-function session(s){$('lockers').replaceChildren();$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
+function session(s){$('statement').replaceChildren();$('lockers').replaceChildren();$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
 $('start').onclick=()=>$('account').scrollIntoView({behavior:'smooth'});$('auth').onsubmit=e=>{e.preventDefault();const f=e.currentTarget, data=new FormData(f), signup=e.submitter?.value==='signup';action(async()=>{for(const b of f.querySelectorAll('button'))b.disabled=true;try{const credentials={email:data.get('email'),password:data.get('password')};const result=check(await (signup?db.auth.signUp({...credentials,options:{emailRedirectTo:redirectTo}}):db.auth.signInWithPassword(credentials)));f.reset();msg(signup&&!result.session?'Check your email to confirm your account.':'Signed in.')}finally{for(const b of f.querySelectorAll('button'))b.disabled=false}})};
 $('profile').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);action(async()=>{const id=user.id;const values={display_name:f.get('display_name'),preferences:f.get('preferences'),locale:f.get('locale')};const existing=check(await db.from('profiles').select('user_id').eq('user_id',id).maybeSingle());
 if(user?.id!==id)return;
