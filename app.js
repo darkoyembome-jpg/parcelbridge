@@ -5,6 +5,64 @@ function node(tag,text,parent){const e=document.createElement(tag);e.textContent
 function check(r){if(r.error)throw r.error;return r.data}
 async function action(fn){try{await fn()}catch(e){msg('Request failed. Check your input or refresh to try again.')}}
 function button(parent,text,fn){const b=node('button',text,parent);b.type='button';b.onclick=()=>action(async()=>{b.disabled=true;try{await fn()}finally{b.disabled=false}});return b}
+function showApproval(approval,stale){
+  const panel=$('approval');
+  panel.replaceChildren();
+  if(!approval){
+    node('p','Ask the store for its ParcelBridge retailer ID and your parcel reference. You can have one open code at a time.',panel);
+    entryForm(panel,'Link a parcel',[
+      ['retailer_id','Retailer ID'],['reference','Parcel reference']
+    ],async d=>{
+      if(stale())throw Error();
+      check(await db.from('parcel_approvals').insert({
+        retailer_id:d.retailer_id.trim(),reference:d.reference.trim()
+      }));
+    },'Create 30-minute code');
+    return;
+  }
+  node('h2','Parcel approval',panel);
+  node('strong',approval.retailer_name,panel);
+  node('p','Parcel reference · '+approval.reference,panel);
+  const expired=()=>Date.parse(approval.expires_at)<=Date.now();
+  if(!expired()){
+    node('p','Check the store and parcel above. Share this code privately with that store only. It can link this parcel once and see delivery requests for it.',panel);
+    node('p','Expires '+new Date(approval.expires_at).toLocaleString(),panel);
+    const output=node('div','',panel);
+    const reveal=button(panel,'Show one-time code',async()=>{
+      if(stale()||expired()){await load();return}
+      output.replaceChildren();
+      node('code',approval.code,output);
+      reveal.hidden=true;
+      if(globalThis.navigator?.clipboard?.writeText){
+        button(output,'Copy code',async()=>{
+          if(stale()||expired()){await load();return}
+          await navigator.clipboard.writeText(approval.code);
+          if(!stale())msg('Code copied. Share it privately with the verified store.');
+        });
+      }
+    });
+  }else node('p','This code expired. Clear it to start again.',panel);
+  button(panel,expired()?'Clear expired code':'Cancel code',async()=>{
+    if(stale())return;
+    const rows=check(await db.from('parcel_approvals').delete().eq('expires_at',approval.expires_at).select('expires_at'));
+    if(stale())return;
+    msg(rows.length?'Code cleared.':'Code already used or removed. Check your shipments.');
+    await load();
+  });
+}
+
+async function createShipment(d){
+  const result=await db.from('shipments').insert({
+    link_code:d.link_code.trim(),retailer_id:d.retailer_id,reference:d.reference.trim(),
+    courier_id:d.courier_id==='none'?null:d.courier_id
+  });
+  if(result.error){
+    msg('Shipment could not be confirmed. Refresh first, then check the code, retailer and parcel reference.');
+    return false;
+  }
+  return true;
+}
+
 const reasons={
   pickup_unavailable:'Pickup unavailable',
   outside_service_area:'Outside service area',
@@ -37,7 +95,7 @@ async function renderDashboard(){
   const stale=()=>n!==generation||user?.id!==u.id;
   // Hide old controls before rechecking access, including failed refreshes.
   $('workspace').hidden=$('admin').hidden=true;
-  for(const id of ['adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
+  for(const id of ['approval','adminTools','adminOrgs','mfaPanel','requests','shipments','retailerTools','identity','business'])
     $(id).replaceChildren();
   $('profile').reset();
   const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));
@@ -76,13 +134,14 @@ async function renderDashboard(){
   }
   const scope={recipient:'recipient_id',courier:'courier_id',retailer:'retailer_id'}[role];
   const owner=role==='recipient'?u.id:org.id;
-  const [profile,ships,requests,directory]=await Promise.all([
+  const [profile,ships,requests,directory,approval]=await Promise.all([
     role==='recipient'?db.from('profiles').select('display_name,preferences,locale').eq('user_id',u.id).maybeSingle():null,
     db.from('shipments').select('id,reference,courier_id'+(role==='courier'?'':','+scope))
       .eq(scope,owner).order('created_at',{ascending:false}),
     db.from('delivery_requests').select('id,shipment_id,instruction,status,decline_reason,created_at,decided_at')
       .order('created_at',{ascending:false}),
-    role==='retailer'?db.from('assignable_couriers').select('id,name').order('name'):null
+    role==='retailer'?db.from('assignable_couriers').select('id,name').order('name'):null,
+    role==='recipient'?db.from('parcel_approvals').select('code,retailer_name,reference,expires_at').maybeSingle():null
   ]);
   if(stale())return;
   const shipments=check(ships).filter(x=>x[scope]===owner);
@@ -91,17 +150,18 @@ async function renderDashboard(){
   const pending=new Set(history.filter(x=>x.status==='pending').map(x=>x.shipment_id));
   const options=directory?check(directory).map(c=>[c.id,c.name]):[];
   if(profile){
+    showApproval(check(approval),stale);
     const p=check(profile);
     for(const k of ['display_name','preferences','locale'])
       $('profile').elements[k].value=p?.[k]??(k==='locale'?'en':'');
   }
   if(role==='retailer'){
+    node('p','Your retailer ID · '+org.id,$('retailerTools'));
+    node('p','Give this ID and the exact parcel reference to the recipient. Ask them to create a one-time code in their dashboard.', $('retailerTools'));
     entryForm($('retailerTools'),'Create shipment',[
-      ['recipient_id','Recipient account UUID'],['reference','Parcel reference'],
+      ['link_code','One-time parcel code'],['reference','Parcel reference'],
       ['courier_id','Courier',[['none','Assign later'],...options]]
-    ],async d=>check(await db.from('shipments').insert({
-      ...d,retailer_id:org.id,courier_id:d.courier_id==='none'?null:d.courier_id
-    })));
+    ],d=>createShipment({...d,retailer_id:org.id}));
     if(!options.length)node('p','No couriers listed yet. You can assign one later.',$('retailerTools'));
   }
   if(!shipments.length)node('p','No shipments assigned yet.',$('shipments'));
@@ -176,9 +236,9 @@ async function renderDashboard(){
 }
 
 function renderMfa(assurance,u,n){const panel=$('mfaPanel');panel.replaceChildren();if(assurance.currentLevel==='aal2'){node('p','Two-factor authentication active.',panel);return;}node('h2','Administrator security',panel);button(panel,'Set up or verify authenticator',async()=>{const factors=check(await db.auth.mfa.listFactors());if(user?.id!==u.id||generation!==n)return;let factor=factors.totp.find(x=>x.status==='verified');panel.replaceChildren();if(!factor){const enrolled=check(await db.auth.mfa.enroll({factorType:'totp',friendlyName:'ParcelBridge administrator'}));if(user?.id!==u.id||generation!==n)return;factor=enrolled;node('p','Add this setup key manually in your authenticator app. Keep it private.',panel);node('code',enrolled.totp.secret,panel);}const f=document.createElement('form');panel.append(f);const l=node('label','Six-digit authenticator code',f),input=document.createElement('input');input.required=true;input.inputMode='numeric';input.autocomplete='one-time-code';input.pattern='[0-9]{6}';l.append(input);const b=node('button','Verify code',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{if(user?.id!==u.id||generation!==n)return;b.disabled=true;try{check(await db.auth.mfa.challengeAndVerify({factorId:factor.id,code:input.value}));panel.replaceChildren();msg('Two-factor verification completed.');await load()}finally{b.disabled=false}})};});}
-function entryForm(parent,title,fields,submit){node('h2',title,parent);const f=document.createElement('form');parent.append(f);for(const [name,label,options] of fields){const l=node('label',label,f),i=document.createElement(options?'select':'input');i.name=name;i.required=true;if(options){for(const [value,text] of options){const o=node('option',text,i);o.value=value}}else i.maxLength=100;l.append(i)}const b=node('button','Save',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{b.disabled=true;try{await submit(Object.fromEntries(new FormData(f)));msg('Saved.');await load()}finally{b.disabled=false}})}}
-function renderAdminTools(assurance,orgs){const p=$('adminTools');p.replaceChildren();if(assurance.currentLevel!=='aal2')return;const opts=orgs.map(o=>[o.id,o.name]);entryForm(p,'Register business',[['name','Business name'],['kind','Business type',[['retailer','Retailer'],['courier','Courier']]]],async d=>check(await db.from('organizations').insert(d)));if(opts.length)entryForm(p,'Assign existing account',[['organization_id','Business',opts],['user_id','Account UUID']],async d=>check(await db.from('memberships').insert(d)));const retailers=orgs.filter(o=>o.verified&&o.kind==='retailer').map(o=>[o.id,o.name]);const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(retailers.length)entryForm(p,'Create assigned shipment',[['recipient_id','Recipient account UUID'],['reference','Parcel reference'],['retailer_id','Retailer',retailers],['courier_id','Courier',[['none','Not assigned'],...couriers]]],async d=>check(await db.from('shipments').insert({...d,courier_id:d.courier_id==='none'?null:d.courier_id})));}
-function session(s){if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
+function entryForm(parent,title,fields,submit,label='Save'){node('h2',title,parent);const f=document.createElement('form');parent.append(f);for(const [name,label,options] of fields){const l=node('label',label,f),i=document.createElement(options?'select':'input');i.name=name;i.required=true;if(options){for(const [value,text] of options){const o=node('option',text,i);o.value=value}}else i.maxLength=100;if(name==='link_code'){i.autocomplete='off';i.spellcheck=false}l.append(i)}const b=node('button',label,f);f.onsubmit=e=>{e.preventDefault();action(async()=>{b.disabled=true;try{if(await submit(Object.fromEntries(new FormData(f)))===false)return;msg('Saved.');await load()}finally{b.disabled=false}})}}
+function renderAdminTools(assurance,orgs){const p=$('adminTools');p.replaceChildren();if(assurance.currentLevel!=='aal2')return;const opts=orgs.map(o=>[o.id,o.name]);entryForm(p,'Register business',[['name','Business name'],['kind','Business type',[['retailer','Retailer'],['courier','Courier']]]],async d=>check(await db.from('organizations').insert(d)));if(opts.length)entryForm(p,'Assign existing account',[['organization_id','Business',opts],['user_id','Account UUID']],async d=>check(await db.from('memberships').insert(d)));const retailers=orgs.filter(o=>o.verified&&o.kind==='retailer').map(o=>[o.id,o.name]);const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(retailers.length)entryForm(p,'Create assigned shipment',[['link_code','One-time parcel code'],['reference','Parcel reference'],['retailer_id','Retailer',retailers],['courier_id','Courier',[['none','Not assigned'],...couriers]]],createShipment);}
+function session(s){$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
 $('start').onclick=()=>$('account').scrollIntoView({behavior:'smooth'});$('auth').onsubmit=e=>{e.preventDefault();const f=e.currentTarget, data=new FormData(f), signup=e.submitter?.value==='signup';action(async()=>{for(const b of f.querySelectorAll('button'))b.disabled=true;try{const credentials={email:data.get('email'),password:data.get('password')};const result=check(await (signup?db.auth.signUp({...credentials,options:{emailRedirectTo:redirectTo}}):db.auth.signInWithPassword(credentials)));f.reset();msg(signup&&!result.session?'Check your email to confirm your account.':'Signed in.')}finally{for(const b of f.querySelectorAll('button'))b.disabled=false}})};
 $('profile').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);action(async()=>{const id=user.id;const values={display_name:f.get('display_name'),preferences:f.get('preferences'),locale:f.get('locale')};const existing=check(await db.from('profiles').select('user_id').eq('user_id',id).maybeSingle());
 if(user?.id!==id)return;
