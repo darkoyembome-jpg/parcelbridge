@@ -63,6 +63,101 @@ async function createShipment(d){
   return true;
 }
 
+const updateNames={
+  linked:'Parcel linked',assigned:'Courier assigned',
+  request_pending:'Delivery change requested',request_accepted:'Instruction accepted',
+  request_rejected:'Instruction declined',request_withdrawn:'Request withdrawn',
+  receipt_pending:'Locker receipt submitted',receipt_confirmed:'Locker receipt confirmed',
+  receipt_declined:'Locker receipt declined'
+};
+let stopInbox=()=>{};
+function renderInbox(viewer,stale){
+  const panel=$('inbox');
+  const box=node('details','',panel);
+  const title=node('summary','Delivery updates',box);
+  title.setAttribute('aria-live','polite');
+  node('small','Latest status per parcel, request and locker receipt. Checks every minute while this page is visible.',box);
+  const controls=node('div','',box);
+  controls.className='actions';
+  const list=node('div','',box);
+  const pages=node('div','',box);
+  pages.className='actions';
+  let unread=true,page=0,stamp=0,closed=false,busy=false,last='';
+  const size=5;
+  const stopped=()=>closed||stale();
+  const toggle=button(controls,'All updates',async()=>{
+    unread=!unread;
+    page=0;
+    toggle.textContent=unread?'All updates':'Unread only';
+    await refresh();
+  });
+  button(controls,'Check now',()=>refresh()).className='secondary';
+  async function mark(row){
+    if(stopped())return;
+    const result=await db.from('notification_reads').insert({user_id:viewer,event_key:row.event_key});
+    if(stopped())return;
+    if(result.error&&result.error.code!=='23505'){
+      msg('Could not mark this update as read. Its status may have changed.');
+    }
+    await refresh();
+  }
+  async function refresh(){
+    if(stopped())return;
+    const seq=++stamp;
+    busy=true;
+    try{
+      let query=db.from('notification_inbox')
+        .select('viewer_id,event_key,kind,label,occurred_at,is_read',{count:'exact'}).eq('viewer_id',viewer);
+      if(unread)query=query.eq('is_read',false);
+      const response=await query.order('occurred_at',{ascending:false}).order('event_key')
+        .range(page*size,(page+1)*size-1);
+      if(stopped()||seq!==stamp)return;
+      if(page>0&&(response.error?.code==='PGRST103'||response.data?.length===0)){
+        page=0;
+        return refresh();
+      }
+      const rows=check(response),count=response.count;
+      if(!Array.isArray(rows)||!Number.isSafeInteger(count)||count<rows.length||
+        rows.some(r=>r.viewer_id!==viewer||!Object.hasOwn(updateNames,r.kind)||
+          typeof r.event_key!=='string'||typeof r.is_read!=='boolean'||(unread&&r.is_read)))throw Error();
+      const signature=JSON.stringify([unread,page,count,rows]);
+      if(last===signature)return;
+      last=signature;
+      title.textContent='Delivery updates · '+count+(unread?' unread':' total');
+      list.replaceChildren();
+      pages.replaceChildren();
+      if(!count)node('p',unread?'You’re caught up.':'No updates yet.',list);
+      for(const row of rows){
+        const item=node('article','',list);
+        node('strong',updateNames[row.kind],item);
+        node('p',row.label,item);
+        node('small',new Date(row.occurred_at).toLocaleString(),item);
+        if(row.is_read)node('small','Read',item);
+        else button(item,'Mark read',()=>mark(row)).className='secondary';
+      }
+      if(page>0)button(pages,'Newer',()=>{page--;return refresh()});
+      if((page+1)*size<count)button(pages,'Older',()=>{page++;return refresh()});
+    }catch{
+      if(stopped()||seq!==stamp)return;
+      last='';
+      title.textContent='Delivery updates unavailable';
+      list.replaceChildren();
+      pages.replaceChildren();
+      node('p','Use Check now to retry.',list);
+    }finally{if(seq===stamp)busy=false}
+  }
+  const poll=()=>{if(!document.hidden&&!busy&&!stopped())void refresh()};
+  const timer=window.setInterval?.(poll,60000);
+  document.addEventListener?.('visibilitychange',poll);
+  stopInbox=()=>{
+    closed=true;
+    window.clearInterval?.(timer);
+    document.removeEventListener?.('visibilitychange',poll);
+    panel.replaceChildren();
+  };
+  void refresh();
+}
+
 function responseTime(seconds){
   if(seconds===null)return 'No data';
   if(seconds<60)return '< 1 min';
@@ -315,6 +410,7 @@ async function load(){
   }
 }
 async function renderDashboard(){
+  stopInbox();
   const n=++generation, u=user;
   if(!u||recovering)return;
   const stale=()=>n!==generation||user?.id!==u.id;
@@ -510,13 +606,14 @@ async function renderDashboard(){
       button(a,'Reject',()=>decide('rejected',select.value));
     }
   }
+  renderInbox(u.id,stale);
   $('workspace').hidden=false;
 }
 
 function renderMfa(assurance,u,n){const panel=$('mfaPanel');panel.replaceChildren();if(assurance.currentLevel==='aal2'){node('p','Two-factor authentication active.',panel);return;}node('h2','Administrator security',panel);button(panel,'Set up or verify authenticator',async()=>{const factors=check(await db.auth.mfa.listFactors());if(user?.id!==u.id||generation!==n)return;let factor=factors.totp.find(x=>x.status==='verified');panel.replaceChildren();if(!factor){const enrolled=check(await db.auth.mfa.enroll({factorType:'totp',friendlyName:'ParcelBridge administrator'}));if(user?.id!==u.id||generation!==n)return;factor=enrolled;node('p','Add this setup key manually in your authenticator app. Keep it private.',panel);node('code',enrolled.totp.secret,panel);}const f=document.createElement('form');panel.append(f);const l=node('label','Six-digit authenticator code',f),input=document.createElement('input');input.required=true;input.inputMode='numeric';input.autocomplete='one-time-code';input.pattern='[0-9]{6}';l.append(input);const b=node('button','Verify code',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{if(user?.id!==u.id||generation!==n)return;b.disabled=true;try{check(await db.auth.mfa.challengeAndVerify({factorId:factor.id,code:input.value}));panel.replaceChildren();msg('Two-factor verification completed.');await load()}finally{b.disabled=false}})};});}
 function entryForm(parent,title,fields,submit,label='Save'){node('h2',title,parent);const f=document.createElement('form');parent.append(f);for(const [name,label,options] of fields){const l=node('label',label,f),i=document.createElement(options?'select':'input');i.name=name;i.required=true;if(options){for(const [value,text] of options){const o=node('option',text,i);o.value=value}}else i.maxLength=100;if(name==='link_code'){i.autocomplete='off';i.spellcheck=false}l.append(i)}const b=node('button',label,f);f.onsubmit=e=>{e.preventDefault();action(async()=>{b.disabled=true;try{if(await submit(Object.fromEntries(new FormData(f)))===false)return;msg('Saved.');await load()}finally{b.disabled=false}})}}
 function renderAdminTools(assurance,orgs){const p=$('adminTools');p.replaceChildren();if(assurance.currentLevel!=='aal2')return;const opts=orgs.map(o=>[o.id,o.name]);entryForm(p,'Register business',[['name','Business name'],['kind','Business type',[['retailer','Retailer'],['courier','Courier']]]],async d=>check(await db.from('organizations').insert(d)));if(opts.length)entryForm(p,'Assign existing account',[['organization_id','Business',opts],['user_id','Account UUID']],async d=>check(await db.from('memberships').insert(d)));const retailers=orgs.filter(o=>o.verified&&o.kind==='retailer').map(o=>[o.id,o.name]);const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(retailers.length)entryForm(p,'Create assigned shipment',[['link_code','One-time parcel code'],['reference','Parcel reference'],['retailer_id','Retailer',retailers],['courier_id','Courier',[['none','Not assigned'],...couriers]]],createShipment);}
-function session(s){$('metrics').replaceChildren();$('statement').replaceChildren();$('lockers').replaceChildren();$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
+function session(s){stopInbox();$('metrics').replaceChildren();$('statement').replaceChildren();$('lockers').replaceChildren();$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
 $('start').onclick=()=>$('account').scrollIntoView({behavior:'smooth'});$('auth').onsubmit=e=>{e.preventDefault();const f=e.currentTarget, data=new FormData(f), signup=e.submitter?.value==='signup';action(async()=>{for(const b of f.querySelectorAll('button'))b.disabled=true;try{const credentials={email:data.get('email'),password:data.get('password')};const result=check(await (signup?db.auth.signUp({...credentials,options:{emailRedirectTo:redirectTo}}):db.auth.signInWithPassword(credentials)));f.reset();msg(signup&&!result.session?'Check your email to confirm your account.':'Signed in.')}finally{for(const b of f.querySelectorAll('button'))b.disabled=false}})};
 $('profile').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);action(async()=>{const id=user.id;const values={display_name:f.get('display_name'),preferences:f.get('preferences'),locale:f.get('locale')};const existing=check(await db.from('profiles').select('user_id').eq('user_id',id).maybeSingle());
 if(user?.id!==id)return;
