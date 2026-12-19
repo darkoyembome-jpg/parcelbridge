@@ -27,5 +27,19 @@ select
      ('public.delivery_requests'::regclass,'record_delivery_decision'))) as triggers_enabled,
   (select count(*)=2 from pg_policies where schemaname='public' and permissive='RESTRICTIVE'
     and (tablename,policyname) in (('shipments','exclusive_shipment_scope'),
-    ('delivery_requests','assigned_courier_only_decision'))) as role_restrictions_present;
+    ('delivery_requests','assigned_courier_only_decision'))) as role_restrictions_present,
+  exists(select from information_schema.columns where table_schema='public'
+    and table_name='delivery_requests' and column_name='allow_partner_locker'
+    and column_default='false' and is_nullable='NO')
+    and has_column_privilege('authenticated','public.delivery_requests','allow_partner_locker','INSERT')
+    and not has_column_privilege('authenticated','public.delivery_requests','allow_partner_locker','UPDATE')
+    as locker_permission_opt_in,
+  exists(select from pg_trigger where tgrelid='public.locker_receipts'::regclass
+    and tgname='verify_locker_permission' and tgenabled='O')
+    and exists(select from pg_policies where schemaname='public' and tablename='locker_receipts'
+    and policyname='exclude_admin_locker_access' and permissive='RESTRICTIVE') as locker_guard_enabled,
+  not has_column_privilege('authenticated','public.locker_receipts','fee_cents','INSERT,UPDATE')
+    and not has_column_privilege('authenticated','public.locker_receipts','host_id','UPDATE')
+    and not has_column_privilege('authenticated','public.locker_receipts','status','INSERT')
+    as receipt_fields_protected;
 rollback;
