@@ -25,13 +25,13 @@ const db={
    const q={range(){return q},eq(){return q},is(){return q},order(){return q},select(){return q},maybeSingle(){return q},
      update(d){changes.push([table,d]);write=true;return q},
      insert(d){
-       if(table==='parcel_approvals')window.approval={...d,code:'private-test-code',retailer_name:'Test shop',expires_at:new Date(Date.now()+1800000).toISOString()};
+       if(table==='parcel_approvals')window.testApproval={...d,code:'private-test-code',retailer_name:'Test shop',expires_at:new Date(Date.now()+1800000).toISOString()};
        return this.update(d)
      },
-     delete(){window.approval=null;return this.update({removed:true})},
+     delete(){window.testApproval=null;return this.update({removed:true})},
      then(resolve){
        const business=['courier','retailer'].includes(window.role);
-       const rows={notification_inbox:[],retailer_request_metrics:null,locker_statements:null,locker_receipts:[],parcel_approvals:window.approval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
+       const rows={notification_inbox:[],retailer_request_metrics:null,locker_statements:null,locker_receipts:[],parcel_approvals:window.testApproval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
         memberships:business?[{organization_id:'org'}]:[],
         organizations:business||window.role==='admin'?[org]:[],
         assignable_couriers:[{id:'partner',name:'Fictional delivery'}],
