@@ -22,10 +22,14 @@ const db={
    let write=false;
    const q={eq(){return q},is(){return q},order(){return q},select(){return q},maybeSingle(){return q},
      update(d){changes.push([table,d]);write=true;return q},
-     insert(d){return this.update(d)},
+     insert(d){
+       if(table==='parcel_approvals')window.approval={...d,code:'private-test-code',retailer_name:'Test shop',expires_at:new Date(Date.now()+1800000).toISOString()};
+       return this.update(d)
+     },
+     delete(){window.approval=null;return this.update({removed:true})},
      then(resolve){
        const business=['courier','retailer'].includes(window.role);
-       const rows={platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
+       const rows={parcel_approvals:window.approval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
         memberships:business?[{organization_id:'org'}]:[],
         organizations:business||window.role==='admin'?[org]:[],
         assignable_couriers:[{id:'partner',name:'Fictional delivery'}],
@@ -60,6 +64,15 @@ with sync_playwright() as pw:
     def login(role):page.evaluate('r=>login(r)',role)
     login('recipient')
     expect('Recipient dashboard')
+    page.locator('#approval input[name=retailer_id]').fill('org')
+    page.locator('#approval input[name=reference]').fill('TEST-101')
+    click('Create 30-minute code')
+    expect('Test shop')
+    absent('#approval code')
+    click('Show one-time code')
+    expect('private-test-code')
+    click('Cancel code')
+    expect('Link a parcel')
     absent('#shipments textarea')
     absent('#admin')
     page.on('dialog',lambda dialog:dialog.accept())
