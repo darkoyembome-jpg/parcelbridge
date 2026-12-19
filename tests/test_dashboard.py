@@ -7,6 +7,7 @@ if root.name=='tests':root=root.parent
 mock="""
 let eventHandler;
 const changes=[];
+window.reads=[];
 const org={id:'org',kind:'retailer',name:'Fictional store',verified:true};
 window.login=(role,verified=true)=>{
   org.kind=role;org.verified=verified;
@@ -19,6 +20,7 @@ const db={
  auth:{onAuthStateChange(fn){eventHandler=fn},signOut(){eventHandler('SIGNED_OUT',null);return {data:{}}},
  mfa:{getAuthenticatorAssuranceLevel(){return {data:{currentLevel:window.level}}}}},
  from(table){
+   window.reads.push(table);
    let write=false;
    const q={range(){return q},eq(){return q},is(){return q},order(){return q},select(){return q},maybeSingle(){return q},
      update(d){changes.push([table,d]);write=true;return q},
@@ -108,12 +110,15 @@ with sync_playwright() as pw:
     expect('Business verification pending')
     absent('#requests')
     absent('#shipments')
-    page.evaluate("window.level='aal1';login('admin')")
+    page.evaluate("window.reads=[];window.level='aal1';login('admin')")
     expect('Set up or verify authenticator')
     absent('#adminTools form')
+    absent('#adminBusinesses')
+    assert page.evaluate('reads')==['platform_admins']
     absent('#workspace')
     page.evaluate("window.level='aal2';login('admin')")
     expect('Register business')
+    assert page.locator('#adminBusinesses').is_visible()
     page.evaluate('window.fail=true')
     page.locator('#adminRefresh').click()
     expect('Unable to load your dashboard')
