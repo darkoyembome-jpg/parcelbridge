@@ -20,7 +20,7 @@ const db={
  mfa:{getAuthenticatorAssuranceLevel(){return {data:{currentLevel:window.level}}}}},
  from(table){
    let write=false;
-   const q={eq(){return q},is(){return q},order(){return q},select(){return q},maybeSingle(){return q},
+   const q={range(){return q},eq(){return q},is(){return q},order(){return q},select(){return q},maybeSingle(){return q},
      update(d){changes.push([table,d]);write=true;return q},
      insert(d){
        if(table==='parcel_approvals')window.approval={...d,code:'private-test-code',retailer_name:'Test shop',expires_at:new Date(Date.now()+1800000).toISOString()};
@@ -29,14 +29,14 @@ const db={
      delete(){window.approval=null;return this.update({removed:true})},
      then(resolve){
        const business=['courier','retailer'].includes(window.role);
-       const rows={retailer_request_metrics:null,locker_statements:null,locker_receipts:[],parcel_approvals:window.approval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
+       const rows={notification_inbox:[],retailer_request_metrics:null,locker_statements:null,locker_receipts:[],parcel_approvals:window.approval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
         memberships:business?[{organization_id:'org'}]:[],
         organizations:business||window.role==='admin'?[org]:[],
         assignable_couriers:[{id:'partner',name:'Fictional delivery'}],
         shipments:[{id:'s',recipient_id:'test',retailer_id:'org',courier_id:window.role==='courier'?'org':null,reference:'TEST-101'}],
         delivery_requests:[{id:'r',shipment_id:'s',status:'pending',instruction:'Leave at front desk'},
           {id:'z',shipment_id:'foreign',status:'pending',instruction:'Outside scope'}]};
-       resolve(window.fail?{error:{}}:{data:write?(window.empty?[]:[{id:'r'}]):rows[table]});
+       resolve(window.fail?{error:{}}:{count:0,data:write?(window.empty?[]:[{id:'r'}]):rows[table]});
      }};
    return q;
  }
@@ -64,6 +64,13 @@ with sync_playwright() as pw:
     def login(role):page.evaluate('r=>login(r)',role)
     login('recipient')
     expect('Recipient dashboard')
+    expect('Delivery updates · 0 unread')
+    page.locator('#inbox summary').click()
+    expect('You’re caught up.')
+    click('All updates')
+    expect('No updates yet.')
+    click('Unread only')
+    expect('You’re caught up.')
     page.locator('#approval input[name=retailer_id]').fill('org')
     page.locator('#approval input[name=reference]').fill('TEST-101')
     click('Create 30-minute code')
