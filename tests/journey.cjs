@@ -71,7 +71,7 @@ function client(id,org){
           return {data:{courier_id,period_key,partners}};
         }
         const data={
-          profiles:{preferences:preference},memberships:org?[{organization_id:org.id,user_id:id}]:[],
+          pilot_invoice_tests:[],profiles:{preferences:preference},memberships:org?[{organization_id:org.id,user_id:id}]:[],
           organizations:org?[org]:[],platform_admins:[],assignable_couriers:[courier],
           shipments:state.shipments,delivery_requests:state.requests,locker_receipts:state.receipts,
           parcel_approvals:state.approval?.recipient_id===id?state.approval:null
