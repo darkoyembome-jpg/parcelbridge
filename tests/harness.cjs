@@ -5,6 +5,7 @@ const read=file=>fs.readFileSync(path.join(root,file),'utf8');
 module.exports=function harness(mock,extras={}){
 class Element {
   constructor(tag){this.tag=tag;this.children=[];this.value='';this.textContent='';this.elements={};this.hidden=false}
+  setAttribute(name,value){this[name]=value}
   focus(){}
   setCustomValidity(message){this.validationMessage=message}
   reportValidity(){return !this.validationMessage}
