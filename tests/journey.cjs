@@ -1,0 +1,142 @@
+// One shared fictional data set and distinct JS contexts for each signed-in person.
+// Tests the actual dashboard handlers and their API payloads. Does not emulate Postgres RLS.
+const assert=require('node:assert/strict');
+const harness=require('./harness.cjs');
+const state={approval:null,shipments:[],requests:[]};
+const store={kind:'retailer',id:'store',verified:true,name:'Test store'};
+const courier={kind:'courier',id:'partner',verified:true,name:'Test courier'};
+const preference='Leave at reception';
+const errors=[];
+function client(id,org){
+  let onAuth;
+  const db={
+    auth:{onAuthStateChange(fn){onAuth=fn}},
+    from(table){
+      let operation='read',values;
+      const filters=[];
+      const matches=row=>filters.every(([key,value])=>row[key]===value);
+      const query={
+        select(){return query},order(){return query},maybeSingle(){return query},
+        eq(key,value){filters.push([key,value]);return query},
+        is(key,value){return query.eq(key,value)},
+        insert(data){operation='insert';values=data;return query},
+        update(data){operation='update';values=data;return query},
+        then(resolve,reject){
+          try{resolve(execute())}catch(e){errors.push(e);reject(e)}
+        }
+      };
+      function execute(){
+        const data={
+          profiles:{preferences:preference},memberships:org?[{organization_id:org.id,user_id:id}]:[],
+          organizations:org?[org]:[],platform_admins:[],assignable_couriers:[courier],
+          shipments:state.shipments,delivery_requests:state.requests,
+          parcel_approvals:state.approval?.recipient_id===id?state.approval:null
+        }[table];
+        if(operation==='read'){
+          assert.notEqual(data,undefined);
+          if(table==='profiles'||table==='parcel_approvals')assert.ok(!org);
+          return {data:structuredClone(Array.isArray(data)?data.filter(matches):data)};
+        }
+        if(operation==='insert'){
+          if(table==='parcel_approvals'){
+            assert.equal(values.retailer_id,store.id);
+            state.approval={...values,recipient_id:id,retailer_name:store.name,
+              code:'test-once',expires_at:new Date(Date.now()+1800000).toISOString()};
+          }else if(table==='shipments'){
+            const approval=state.approval;
+            if(!approval||values.link_code!==approval.code||values.reference!==approval.reference||
+               values.retailer_id!==approval.retailer_id)return {error:{code:'P0001'}};
+            assert.equal(org,store);
+            assert.ok(!('recipient_id' in values));
+            state.shipments.push({id:'shipment',recipient_id:approval.recipient_id,
+              reference:values.reference,retailer_id:org.id,courier_id:values.courier_id});
+            state.approval=null;
+          }else{
+            assert.equal(table,'delivery_requests');
+            assert.equal(id,state.shipments[0].recipient_id);
+            assert.equal(values.shipment_id,'shipment');
+            if(state.requests.some(r=>r.status==='pending'))return {error:{code:'23505'}};
+            state.requests.unshift({...values,id:'r'+state.requests.length,status:'pending',created_at:new Date().toISOString()});
+          }
+          return {data:null};
+        }
+        const updated=data.filter(matches);
+        if(table==='shipments'){
+          assert.equal(org,store);
+          assert.equal(values.courier_id,courier.id);
+        }else{
+          assert.equal(table,'delivery_requests');
+          assert.ok(filters.some(([k,v])=>k==='status'&&v==='pending'));
+          if(values.status!=='withdrawn')assert.equal(org,courier);
+        }
+        for(const row of updated)Object.assign(row,values);
+        return {data:updated};
+      }
+      return query;
+    }
+  };
+  const {ids,flush}=harness('const db=window.backend;const changes=[];',{backend:db});
+  onAuth('SIGNED_IN',{user:{id}});
+  return {ids,flush,refresh:()=>ids.refresh.onclick()};
+}
+async function submit(client,panel,values={}){
+  const form=client.ids[panel].all.find(x=>x.tag==='form');
+  assert.ok(form,panel);
+  for(const [name,value] of Object.entries(values))form.all.find(x=>x.name===name).value=value;
+  form.onsubmit({preventDefault(){}});
+  await client.flush();
+}
+const textarea=c=>c.ids.shipments.all.find(x=>x.tag==='textarea');
+async function run(){
+  const recipient=client('person'),retailer=client('shop',store),driver=client('driver',courier);
+  const other=client('another-person'),secondTab=client('person');
+  await recipient.flush();
+  await submit(recipient,'approval',{retailer_id:'store',reference:'ABC'});
+  await recipient.ids.approval.find('Show one-time code').onclick();
+  const link={link_code:recipient.ids.approval.find('test-once').textContent,reference:'ABC',courier_id:'none'};
+  await submit(retailer,'retailerTools',{...link,reference:'different'});
+  assert.ok(state.approval);assert.equal(state.shipments.length,0);
+  await submit(retailer,'retailerTools',link);
+  assert.equal(state.approval,null);
+  await submit(retailer,'retailerTools',link);
+  assert.equal(state.shipments.length,1);
+  await recipient.refresh();await secondTab.refresh();
+  assert.equal(textarea(recipient).value,'');
+  await recipient.ids.shipments.find('Use saved preferences').onclick();
+  assert.equal(textarea(recipient).value,preference);
+  assert.equal(state.requests.length,0);
+  textarea(recipient).value='Reception after 3 pm';
+  await submit(recipient,'shipments');
+  assert.equal(state.requests[0].instruction,'Reception after 3 pm');
+  recipient.ids.shipments.find('Waiting for the store to assign a courier.');
+  textarea(secondTab).value='Duplicate';
+  await submit(secondTab,'shipments');
+  assert.match(secondTab.ids.message.textContent,/already a pending/);
+  assert.equal(state.requests.length,1);
+  await retailer.refresh();
+  retailer.ids.shipments.find('Assign a courier to review this request.');
+  await submit(retailer,'shipments',{courier_id:'partner'});
+  await driver.refresh();
+  driver.ids.requests.find('Reception after 3 pm');
+  driver.ids.requests.all.find(x=>x.tag==='select').value='needs_detail';
+  await driver.ids.requests.find('Reject').onclick();
+  await recipient.refresh();
+  recipient.ids.requests.find('More detail needed');
+  textarea(recipient).value='Reception desk, ground floor';
+  await submit(recipient,'shipments');
+  await driver.refresh();
+  await driver.ids.requests.find('Accept').onclick();
+  for(const c of [recipient,retailer,driver]){
+    await c.refresh();
+    c.ids.shipments.find('Latest request · accepted');
+    c.ids.requests.find('Reception desk, ground floor');
+    c.ids.requests.find('ABC · rejected');
+    assert.ok(!c.ids.requests.all.some(x=>x.textContent===preference));
+  }
+  await other.refresh();
+  other.ids.shipments.find('No shipments assigned yet.');
+  other.ids.requests.find('No delivery requests yet.');
+  assert.deepEqual(errors,[]);
+  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance and unrelated recipient');
+}
+run().catch(e=>{console.error(e);process.exitCode=1});
