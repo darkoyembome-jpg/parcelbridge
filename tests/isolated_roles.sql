@@ -1,6 +1,6 @@
 -- Run only against an empty, disposable local PostgreSQL database.
 -- The local roles and identity functions stand in for hosted Auth.
--- The baseline models the older tables and policies. All six newer migrations
+-- The baseline models the older tables and policies. All seven newer migrations
 -- below run from the application source. No data or credentials are imported.
 \set ON_ERROR_STOP on
 begin;
@@ -116,6 +116,7 @@ create policy sender_submit on public.locker_receipts as PERMISSIVE for INSERT t
 \ir ../supabase/migrations/20261219131812_retailer_request_metrics.sql
 \ir ../supabase/migrations/20261219132141_account_notification_inbox.sql
 
+\ir ../supabase/migrations/20261219133428_manual_pilot_invoice_tests.sql
 create function public.fixture_id(n integer) returns uuid language sql immutable as $$
   select ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid
 $$;
@@ -174,4 +175,42 @@ select set_config('fixture.level','aal1',true);
 select expect(not exists(select from shipments) and not exists(select from organizations),'admin locked before MFA');
 select set_config('fixture.level','aal2',true);
 select expect((select count(*)=1 from shipments) and not exists(select from notification_inbox),'MFA administrator scope');
+insert into pilot_invoice_tests(retailer_id) values(fixture_id(12));
+select expect((select status='draft' and amount_cents=9900 from pilot_invoice_tests),'fixed test price');
+do $ begin
+  begin
+    update pilot_invoice_tests set status='paid_test';
+    raise exception 'Unexpected transition';
+  exception when raise_exception then if sqlerrm<>'Invalid test invoice transition' then raise; end if;
+  end;
+  begin
+    insert into pilot_invoice_tests(retailer_id) values(fixture_id(12));
+    raise exception 'Duplicate draft';
+  exception when unique_violation then null;
+  end;
+end $;
+select set_config('fixture.uid',fixture_id(2)::text,true);
+select expect(not exists(select from pilot_invoice_tests),'draft private to admin');
+select set_config('fixture.uid',fixture_id(7)::text,true);
+update pilot_invoice_tests set status='shared_test';
+select set_config('fixture.level','aal1',true);
+select expect(not exists(select from pilot_invoice_tests),'invoice admin requires MFA');
+select set_config('fixture.uid',fixture_id(2)::text,true);
+update pilot_invoice_tests set status='paid_test';
+select expect((select status='shared_test' and shared_at is not null from pilot_invoice_tests),'retailer reads but cannot change sample');
+select set_config('fixture.uid',fixture_id(3)::text,true);
+select expect(not exists(select from pilot_invoice_tests),'courier excluded from test invoices');
+select set_config('fixture.uid',fixture_id(5)::text,true);
+select expect(not exists(select from pilot_invoice_tests),'other store excluded from test invoices');
+select set_config('fixture.uid',fixture_id(1)::text,true);
+select expect(not exists(select from pilot_invoice_tests),'recipient excluded from test invoices');
+select set_config('fixture.uid',fixture_id(7)::text,true);
+select set_config('fixture.level','aal2',true);
+update pilot_invoice_tests set status='paid_test';
+update pilot_invoice_tests set status='void_test';
+select expect((select status='paid_test' and closed_at is not null from pilot_invoice_tests),'simulated payment final');
+insert into pilot_invoice_tests(retailer_id) values(fixture_id(12));
+update pilot_invoice_tests set status='void_test' where status='draft';
+select set_config('fixture.uid',fixture_id(2)::text,true);
+select expect((select count(*)=1 from pilot_invoice_tests),'void draft stays private');
 rollback;
