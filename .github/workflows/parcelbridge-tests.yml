@@ -32,7 +32,10 @@ jobs:
           "$RUNNER_TEMP/pw/bin/pip" install playwright==1.51.0
           "$RUNNER_TEMP/pw/bin/playwright" install chromium --only-shell
       - name: Test dashboard in Chromium with fictional data
-        run: '"$RUNNER_TEMP/pw/bin/python" tests/test_dashboard.py'
+        run: |
+          for width in 320 360 412 768 1280; do
+            VIEWPORT_WIDTH=$width "$RUNNER_TEMP/pw/bin/python" tests/test_dashboard.py
+          done
       - name: Test account boundaries in temporary PostgreSQL
         run: |
           set -euo pipefail
