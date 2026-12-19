@@ -47,5 +47,16 @@ select
     and not has_any_column_privilege('anon','public.locker_statements','SELECT')
     and has_table_privilege('authenticated','public.locker_statements','SELECT')
     and not has_table_privilege('authenticated','public.locker_statements','INSERT,UPDATE,DELETE')
-    as statements_read_only;
+    as statements_read_only,
+  exists(select from pg_class where oid='public.retailer_request_metrics'::regclass
+    and reloptions @> array['security_invoker=true','security_barrier=true'])
+    and not has_any_column_privilege('anon','public.retailer_request_metrics','SELECT')
+    and has_table_privilege('authenticated','public.retailer_request_metrics','SELECT')
+    and not has_table_privilege('authenticated','public.retailer_request_metrics','INSERT,UPDATE,DELETE')
+    as retailer_metrics_read_only,
+  exists(select from pg_trigger where tgrelid='public.shipments'::regclass
+    and tgname='stamp_courier_assignment' and tgenabled='O')
+    and not has_column_privilege('authenticated','public.shipments','courier_assigned_at','INSERT,UPDATE')
+    and has_column_privilege('authenticated','public.shipments','courier_assigned_at','SELECT')
+    as assignment_time_protected;
 rollback;
