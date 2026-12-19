@@ -46,7 +46,8 @@ const db={
 """
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
-    page=browser.new_page(viewport={'width':360,'height':800})
+    width=int(os.getenv('VIEWPORT_WIDTH','360'))
+    page=browser.new_page(viewport={'width':width,'height':800},has_touch=width<=430,is_mobile=width<=430)
     page.set_default_timeout(3000)
     errors=[]
     page.on('pageerror',lambda e: errors.append(str(e)))
@@ -130,5 +131,5 @@ with sync_playwright() as pw:
     assert not page.locator('#requests').inner_text()
     assert not page.locator('#profile input').input_value()
     assert not errors,errors
-    print('PASS mobile role isolation, MFA controls, assignment, withdrawal, rejection, stale write, failed refresh, logout')
+    print(f'PASS {width}px role isolation, MFA controls, assignment, withdrawal, rejection, stale write, failed refresh, logout')
     browser.close()
