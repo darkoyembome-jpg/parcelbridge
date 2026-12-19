@@ -29,7 +29,7 @@ const db={
      delete(){window.approval=null;return this.update({removed:true})},
      then(resolve){
        const business=['courier','retailer'].includes(window.role);
-       const rows={locker_statements:null,locker_receipts:[],parcel_approvals:window.approval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
+       const rows={retailer_request_metrics:null,locker_statements:null,locker_receipts:[],parcel_approvals:window.approval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
         memberships:business?[{organization_id:'org'}]:[],
         organizations:business||window.role==='admin'?[org]:[],
         assignable_couriers:[{id:'partner',name:'Fictional delivery'}],
