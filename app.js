@@ -421,7 +421,19 @@ async function renderDashboard(){
   $('profile').reset();
   const admins=check(await db.from('platform_admins').select('user_id').eq('user_id',u.id));
   if(stale())return;
-  if(admins.length){$('workspace').hidden=true;$('admin').hidden=false;const orgs=check(await db.from('organizations').select('id,name,kind,verified,listed_for_assignment'));if(n!==generation||user?.id!==u.id)return;$('adminOrgs').replaceChildren();const assurance=check(await db.auth.mfa.getAuthenticatorAssuranceLevel());if(n!==generation||user?.id!==u.id)return;if(!orgs.length && assurance.currentLevel==='aal2')node('p','No businesses registered yet.',$('adminOrgs'));renderMfa(assurance,u,n);renderAdminTools(assurance,orgs);if(assurance.currentLevel==='aal2'){const shipments=check(await db.from('shipments').select('id,reference,courier_id').is('courier_id',null));if(n!==generation||user?.id!==u.id)return;const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(shipments.length&&couriers.length)entryForm($('adminTools'),'Assign unassigned shipment',[['id','Shipment',shipments.map(s=>[s.id,s.reference])],['courier_id','Courier',couriers]],async d=>{const rows=check(await db.from('shipments').update({courier_id:d.courier_id}).eq('id',d.id).is('courier_id',null).select('id'));if(rows.length!==1)throw Error('Shipment was not assigned. Refresh and retry.');});}for(const org of orgs){const a=node('article','',$('adminOrgs'));node('strong',org.name+' · '+org.kind,a);node('p',org.verified?'Verified':'Pending',a);if(org.verified && org.kind==='courier' && assurance.currentLevel==='aal2'){
+  if(admins.length){
+    const assurance=check(await db.auth.mfa.getAuthenticatorAssuranceLevel());
+    if(stale())return;
+    $('admin').hidden=false;
+    renderMfa(assurance,u,n);
+    $('adminBusinesses').hidden=assurance.currentLevel!=='aal2';
+    if(assurance.currentLevel!=='aal2')return;
+    const orgs=check(await db.from('organizations').select('id,name,kind,verified,listed_for_assignment'));
+    if(stale())return;
+    if(!orgs.length)node('p','No businesses registered yet.',$('adminOrgs'));
+    renderAdminTools(assurance,orgs);
+    {
+      const shipments=check(await db.from('shipments').select('id,reference,courier_id').is('courier_id',null));if(n!==generation||user?.id!==u.id)return;const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(shipments.length&&couriers.length)entryForm($('adminTools'),'Assign unassigned shipment',[['id','Shipment',shipments.map(s=>[s.id,s.reference])],['courier_id','Courier',couriers]],async d=>{const rows=check(await db.from('shipments').update({courier_id:d.courier_id}).eq('id',d.id).is('courier_id',null).select('id'));if(rows.length!==1)throw Error('Shipment was not assigned. Refresh and retry.');});}for(const org of orgs){const a=node('article','',$('adminOrgs'));node('strong',org.name+' · '+org.kind,a);node('p',org.verified?'Verified':'Pending',a);if(org.verified && org.kind==='courier' && assurance.currentLevel==='aal2'){
     button(a,org.listed_for_assignment?'Remove from retailer directory':'List for retailer assignment',async()=>{
       const rows=check(await db.from('organizations').update({listed_for_assignment:!org.listed_for_assignment})
         .eq('id',org.id).eq('verified',true).eq('listed_for_assignment',org.listed_for_assignment).select('id'));
@@ -610,10 +622,49 @@ async function renderDashboard(){
   $('workspace').hidden=false;
 }
 
-function renderMfa(assurance,u,n){const panel=$('mfaPanel');panel.replaceChildren();if(assurance.currentLevel==='aal2'){node('p','Two-factor authentication active.',panel);return;}node('h2','Administrator security',panel);button(panel,'Set up or verify authenticator',async()=>{const factors=check(await db.auth.mfa.listFactors());if(user?.id!==u.id||generation!==n)return;let factor=factors.totp.find(x=>x.status==='verified');panel.replaceChildren();if(!factor){const enrolled=check(await db.auth.mfa.enroll({factorType:'totp',friendlyName:'ParcelBridge administrator'}));if(user?.id!==u.id||generation!==n)return;factor=enrolled;node('p','Add this setup key manually in your authenticator app. Keep it private.',panel);node('code',enrolled.totp.secret,panel);}const f=document.createElement('form');panel.append(f);const l=node('label','Six-digit authenticator code',f),input=document.createElement('input');input.required=true;input.inputMode='numeric';input.autocomplete='one-time-code';input.pattern='[0-9]{6}';l.append(input);const b=node('button','Verify code',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{if(user?.id!==u.id||generation!==n)return;b.disabled=true;try{check(await db.auth.mfa.challengeAndVerify({factorId:factor.id,code:input.value}));panel.replaceChildren();msg('Two-factor verification completed.');await load()}finally{b.disabled=false}})};});}
-function entryForm(parent,title,fields,submit,label='Save'){node('h2',title,parent);const f=document.createElement('form');parent.append(f);for(const [name,label,options] of fields){const l=node('label',label,f),i=document.createElement(options?'select':'input');i.name=name;i.required=true;if(options){for(const [value,text] of options){const o=node('option',text,i);o.value=value}}else i.maxLength=100;if(name==='link_code'){i.autocomplete='off';i.spellcheck=false}l.append(i)}const b=node('button',label,f);f.onsubmit=e=>{e.preventDefault();action(async()=>{b.disabled=true;try{if(await submit(Object.fromEntries(new FormData(f)))===false)return;msg('Saved.');await load()}finally{b.disabled=false}})}}
+function renderMfa(assurance,u,n){const panel=$('mfaPanel');panel.replaceChildren();if(assurance.currentLevel==='aal2'){node('p','Two-factor authentication active.',panel);return;}node('h2','Administrator security',panel);button(panel,'Set up or verify authenticator',async()=>{const factors=check(await db.auth.mfa.listFactors());if(user?.id!==u.id||generation!==n)return;let factor=factors.totp.find(x=>x.status==='verified');panel.replaceChildren();if(!factor){const enrolled=check(await db.auth.mfa.enroll({factorType:'totp',friendlyName:'ParcelBridge administrator'}));if(user?.id!==u.id||generation!==n)return;factor=enrolled;node('p','Add this setup key manually in your authenticator app. Keep it private.',panel);node('code',enrolled.totp.secret,panel);}const f=document.createElement('form');panel.append(f);const l=node('label','Six-digit authenticator code',f),input=document.createElement('input');input.required=true;input.inputMode='numeric';input.autocomplete='one-time-code';input.pattern='[0-9]{6}';l.append(input);const b=node('button','Verify code',f);f.onsubmit=e=>{e.preventDefault();action(async()=>{if(user?.id!==u.id||generation!==n)return;b.disabled=true;try{check(await db.auth.mfa.challengeAndVerify({factorId:factor.id,code:input.value}));if(user?.id!==u.id||generation!==n)return;panel.replaceChildren();msg('Two-factor verification completed.');await load()}finally{b.disabled=false}})};});}
+function entryForm(parent,title,fields,submit,label='Save'){
+  const renderVersion=generation;
+  const owner=user?.id;
+  const inactive=()=>generation!==renderVersion||!owner||user?.id!==owner||recovering;
+  node('h2',title,parent);const f=document.createElement('form');parent.append(f);for(const [name,label,options] of fields){const l=node('label',label,f),i=document.createElement(options?'select':'input');i.name=name;i.required=true;if(options){for(const [value,text] of options){const o=node('option',text,i);o.value=value}}else i.maxLength=100;if(name==='link_code'){i.autocomplete='off';i.spellcheck=false}l.append(i)}const b=node('button',label,f);f.onsubmit=e=>{e.preventDefault();if(inactive()||b.disabled)return;
+  action(async()=>{
+    b.disabled=true;
+    try{
+      const saved=await submit(Object.fromEntries(new FormData(f)));
+      if(saved===false||inactive())return;
+      msg('Saved.');
+      await load();
+    }finally{b.disabled=false}
+  })};
+}
 function renderAdminTools(assurance,orgs){const p=$('adminTools');p.replaceChildren();if(assurance.currentLevel!=='aal2')return;const opts=orgs.map(o=>[o.id,o.name]);entryForm(p,'Register business',[['name','Business name'],['kind','Business type',[['retailer','Retailer'],['courier','Courier']]]],async d=>check(await db.from('organizations').insert(d)));if(opts.length)entryForm(p,'Assign existing account',[['organization_id','Business',opts],['user_id','Account UUID']],async d=>check(await db.from('memberships').insert(d)));const retailers=orgs.filter(o=>o.verified&&o.kind==='retailer').map(o=>[o.id,o.name]);const couriers=orgs.filter(o=>o.verified&&o.kind==='courier').map(o=>[o.id,o.name]);if(retailers.length)entryForm(p,'Create assigned shipment',[['link_code','One-time parcel code'],['reference','Parcel reference'],['retailer_id','Retailer',retailers],['courier_id','Courier',[['none','Not assigned'],...couriers]]],createShipment);}
-function session(s){stopInbox();$('metrics').replaceChildren();$('statement').replaceChildren();$('lockers').replaceChildren();$('approval').replaceChildren();if(user?.id!==s?.user?.id){msg('');$('auth').reset();}$('reset').reset();$('workspaceTitle').textContent='Your workspace';$('adminTools').replaceChildren();$('retailerTools').replaceChildren();$('mfaPanel').replaceChildren();$('admin').hidden=true;$('adminOrgs').replaceChildren();user=s?.user||null;if(!user)recovering=false;$('recovery').hidden=!recovering;++generation;$('landing').hidden=!!user;$('workspace').hidden=true;$('profileCard').hidden=true;$('businessCard').hidden=true;$('logout').hidden=!user;if(user&&!recovering){for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset();action(load);}else{for(const id of ['shipments','requests','business','identity'])$(id).replaceChildren();$('profile').reset()}}
+// Clear private content synchronously. Defer API calls until the auth callback finishes.
+function session(s){
+  const next=s?.user||null;
+  const changed=user?.id!==next?.id;
+  const version=++generation;
+  stopInbox();
+  $('workspace').hidden=$('admin').hidden=$('adminBusinesses').hidden=true;
+  $('profileCard').hidden=$('businessCard').hidden=true;
+  for(const id of ['metrics','statement','lockers','approval','adminTools','retailerTools','mfaPanel',
+      'adminOrgs','shipments','requests','business','identity'])$(id).replaceChildren();
+  $('workspaceTitle').textContent='Your workspace';
+  $('profile').reset();
+  $('reset').reset();
+  if(changed){
+    msg('');
+    $('auth').reset();
+  }
+  user=next;
+  if(!user)recovering=false;
+  $('recovery').hidden=!recovering;
+  $('landing').hidden=!!user;
+  $('logout').hidden=!user;
+  if(user&&!recovering)setTimeout(()=>{
+    if(version===generation&&user?.id===next.id)action(load);
+  },0);
+}
 $('start').onclick=()=>$('account').scrollIntoView({behavior:'smooth'});$('auth').onsubmit=e=>{e.preventDefault();const f=e.currentTarget, data=new FormData(f), signup=e.submitter?.value==='signup';action(async()=>{for(const b of f.querySelectorAll('button'))b.disabled=true;try{const credentials={email:data.get('email'),password:data.get('password')};const result=check(await (signup?db.auth.signUp({...credentials,options:{emailRedirectTo:redirectTo}}):db.auth.signInWithPassword(credentials)));f.reset();msg(signup&&!result.session?'Check your email to confirm your account.':'Signed in.')}finally{for(const b of f.querySelectorAll('button'))b.disabled=false}})};
 $('profile').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);action(async()=>{const id=user.id;const values={display_name:f.get('display_name'),preferences:f.get('preferences'),locale:f.get('locale')};const existing=check(await db.from('profiles').select('user_id').eq('user_id',id).maybeSingle());
 if(user?.id!==id)return;
@@ -622,4 +673,8 @@ if(rows.length!==1)throw Error();msg('Preferences saved.');await load()})};$('lo
 emailAction('forgot',email=>db.auth.resetPasswordForEmail(email,{redirectTo}));
 emailAction('resend',email=>db.auth.resend({type:'signup',email,options:{emailRedirectTo:redirectTo}}));
 $('reset').onsubmit=e=>{e.preventDefault();const f=e.currentTarget,d=new FormData(f);action(async()=>{if(!recovering||!user)throw Error('Open a valid recovery email first.');if(d.get('password')!==d.get('confirm'))throw Error('Passwords do not match.');check(await db.auth.updateUser({password:d.get('password')}));check(await db.auth.signOut());recovering=false;f.reset();msg('Password updated. Please sign in again.');session(null);})};
-let authEventVersion=0;db.auth.onAuthStateChange((event,s)=>{if(event==='PASSWORD_RECOVERY')recovering=true;const version=++authEventVersion;setTimeout(()=>{if(version===authEventVersion)session(s)},0)});
+db.auth.onAuthStateChange((event,s)=>{
+  if(event==='PASSWORD_RECOVERY')recovering=true;
+  else if(user?.id!==s?.user?.id)recovering=false;
+  session(s);
+});
