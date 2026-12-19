@@ -147,11 +147,16 @@ async function renderDashboard(){
   const shipments=check(ships).filter(x=>x[scope]===owner);
   const byId=new Map(shipments.map(x=>[x.id,x]));
   const history=check(requests).filter(x=>byId.has(x.shipment_id));
-  const pending=new Set(history.filter(x=>x.status==='pending').map(x=>x.shipment_id));
+  const latest=new Map();
+  for(const item of history){
+    if(!latest.has(item.shipment_id)||item.status==='pending')latest.set(item.shipment_id,item);
+  }
+  let savedPreference='';
   const options=directory?check(directory).map(c=>[c.id,c.name]):[];
   if(profile){
     showApproval(check(approval),stale);
     const p=check(profile);
+    savedPreference=p?.preferences?.trim()||'';
     for(const k of ['display_name','preferences','locale'])
       $('profile').elements[k].value=p?.[k]??(k==='locale'?'en':'');
   }
@@ -176,9 +181,24 @@ async function renderDashboard(){
         if(rows.length!==1)throw Error();
       });
     }
+    const current=latest.get(x.id);
+    if(current){
+      const summary=node('div','',a);
+      summary.className='request-status '+current.status;
+      const prompt={
+        pending:!x.courier_id
+          ?(role==='retailer'?'Assign a courier to review this request.':'Waiting for the store to assign a courier.')
+          :(role==='courier'?'Review this request under Delivery requests.':'Waiting for the courier to respond.'),
+        accepted:'The courier accepted the instruction. Delivery is still unconfirmed.',
+        rejected:'The courier declined the instruction.'+(current.decline_reason?' '+reasons[current.decline_reason]+'.':''),
+        withdrawn:'The recipient withdrew this request.'
+      };
+      node('strong','Latest request · '+current.status,summary);
+      node('p',prompt[current.status]||'Refresh to see the latest decision.',summary);
+    }
     if(role!=='recipient')continue;
-    if(pending.has(x.id)){
-      node('p','Request pending. You can withdraw it under Delivery requests.',a);
+    if(current?.status==='pending'){
+      node('p','You can withdraw this under Delivery requests.',a);
       continue;
     }
     const form=node('form','',a);
@@ -186,9 +206,20 @@ async function renderDashboard(){
     input.maxLength=1000;
     input.required=true;
     input.oninput=()=>input.setCustomValidity('');
+    if(savedPreference){
+      const use=button(form,'Use saved preferences',async()=>{
+        if(stale()||(input.value.trim()&&!confirm('Replace your draft with your saved preferences?')))return;
+        input.value=savedPreference;
+        input.setCustomValidity('');
+        input.focus();
+      });
+      use.className='secondary';
+    }
+    node('p','Review before sending. The store and assigned courier can read this instruction. Leave out passwords and access codes.',form);
     const submit=node('button','Submit request',form);
     form.onsubmit=e=>{
       e.preventDefault();
+      if(stale()||submit.disabled)return;
       if(!input.value.trim()){
         input.setCustomValidity('Enter delivery instructions.');
         return input.reportValidity();
@@ -196,8 +227,14 @@ async function renderDashboard(){
       action(async()=>{
         submit.disabled=true;
         try{
-          check(await db.from('delivery_requests').insert({shipment_id:x.id,instruction:input.value.trim()}));
-          msg('Request submitted.');
+          const result=await db.from('delivery_requests').insert({shipment_id:x.id,instruction:input.value.trim()});
+          if(stale())return;
+          if(result.error?.code==='23505'){
+            msg('There is already a pending request. Review it under Delivery requests.');
+          }else{
+            check(result);
+            msg('Request submitted.');
+          }
           await load();
         }finally{submit.disabled=false}
       });
@@ -208,8 +245,9 @@ async function renderDashboard(){
     const a=node('article','',$('requests'));
     node('strong',byId.get(x.shipment_id).reference+' · '+x.status,a);
     node('p',x.instruction,a);
+    if(x.created_at)node('small','Submitted '+new Date(x.created_at).toLocaleString(),a);
     if(x.decline_reason)node('p',reasons[x.decline_reason]||'Other',a);
-    if(x.decided_at)node('small','Recorded '+new Date(x.decided_at).toLocaleString(),a);
+    if(x.decided_at)node('small','Decision recorded '+new Date(x.decided_at).toLocaleString(),a);
     if(x.status!=='pending')continue;
     async function decide(status,reason){
       if(stale())return;
