@@ -10,11 +10,12 @@ const changes=[];
 window.reads=[];
 const org={id:'org',kind:'retailer',name:'Fictional store',verified:true};
 window.login=(role,verified=true)=>{
-  org.kind=role;org.verified=verified;
+  org.kind=role==='admin'?'retailer':role;org.verified=verified;
   window.role=role;
   eventHandler('SIGNED_IN',{user:{id:'test',email:'fictional@example.invalid'}});
 };
 window.fail=false;
+window.testBills=[];
 window.empty=false;
 const db={
  auth:{onAuthStateChange(fn){eventHandler=fn},signOut(){eventHandler('SIGNED_OUT',null);return {data:{}}},
@@ -23,15 +24,25 @@ const db={
    window.reads.push(table);
    let write=false;
    const q={range(){return q},eq(){return q},is(){return q},order(){return q},select(){return q},maybeSingle(){return q},
-     update(d){changes.push([table,d]);write=true;return q},
+     update(d){
+       if(table==='pilot_invoice_tests'&&d.status){
+         const bill=window.testBills[0];
+         bill.status=d.status;
+         if(d.status==='shared_test')bill.shared_at='2026-12-19';
+       }
+       changes.push([table,d]);write=true;return q},
      insert(d){
+       if(table==='pilot_invoice_tests')window.testBills=[{
+         id:'test-123',retailer_id:d.retailer_id,retailer_name:'Fictional store',status:'draft',
+         starts_on:'2026-12-19',amount_cents:9900
+       }];
        if(table==='parcel_approvals')window.testApproval={...d,code:'private-test-code',retailer_name:'Test shop',expires_at:new Date(Date.now()+1800000).toISOString()};
        return this.update(d)
      },
      delete(){window.testApproval=null;return this.update({removed:true})},
      then(resolve){
        const business=['courier','retailer'].includes(window.role);
-       const rows={notification_inbox:[],retailer_request_metrics:null,locker_statements:null,locker_receipts:[],parcel_approvals:window.testApproval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
+       const rows={pilot_invoice_tests:window.testBills,notification_inbox:[],retailer_request_metrics:null,locker_statements:null,locker_receipts:[],parcel_approvals:window.testApproval||null,platform_admins:window.role==='admin'?[{}]:[],profiles:{display_name:'Test Person'},
         memberships:business?[{organization_id:'org'}]:[],
         organizations:business||window.role==='admin'?[org]:[],
         assignable_couriers:[{id:'partner',name:'Fictional delivery'}],
@@ -120,6 +131,26 @@ with sync_playwright() as pw:
     page.evaluate("window.level='aal2';login('admin')")
     expect('Register business')
     assert page.locator('#adminBusinesses').is_visible()
+    page.locator('#adminBilling select').select_option('org')
+    click('Create test draft')
+    expect('Status · Draft')
+    expect('Amount due · €0.00')
+    click('Show in test account')
+    expect('Status · Shared in test account')
+    click('Simulate payment')
+    expect('Status · Payment simulated')
+    login('retailer')
+    expect('Retailer dashboard')
+    expect('Status · Payment simulated')
+    assert page.get_by_role('button',name='Simulate payment').count()==0
+    page.locator('#storeBilling button').first.click()
+    expect('Testrechnung')
+    expect('Status · Zahlung simuliert')
+    login('courier')
+    expect('Courier dashboard')
+    absent('#storeBilling')
+    login('admin')
+    expect('Register business')
     page.evaluate('window.fail=true')
     page.locator('#adminRefresh').click()
     expect('Unable to load your dashboard')
