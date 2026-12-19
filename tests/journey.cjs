@@ -2,9 +2,10 @@
 // Tests the actual dashboard handlers and their API payloads. Does not emulate Postgres RLS.
 const assert=require('node:assert/strict');
 const harness=require('./harness.cjs');
-const state={approval:null,shipments:[],requests:[]};
+const state={approval:null,shipments:[],requests:[],receipts:[]};
 const store={kind:'retailer',id:'store',verified:true,name:'Test store'};
 const courier={kind:'courier',id:'partner',verified:true,name:'Test courier'};
+const host={...courier,id:'host',name:'Partner lockers'};
 const preference='Leave at reception';
 const errors=[];
 function client(id,org){
@@ -29,7 +30,7 @@ function client(id,org){
         const data={
           profiles:{preferences:preference},memberships:org?[{organization_id:org.id,user_id:id}]:[],
           organizations:org?[org]:[],platform_admins:[],assignable_couriers:[courier],
-          shipments:state.shipments,delivery_requests:state.requests,
+          shipments:state.shipments,delivery_requests:state.requests,locker_receipts:state.receipts,
           parcel_approvals:state.approval?.recipient_id===id?state.approval:null
         }[table];
         if(operation==='read'){
@@ -38,7 +39,16 @@ function client(id,org){
           return {data:structuredClone(Array.isArray(data)?data.filter(matches):data)};
         }
         if(operation==='insert'){
-          if(table==='parcel_approvals'){
+          if(table==='locker_receipts'){
+            assert.equal(org,courier);
+            assert.equal(values.sender_id,courier.id);
+            assert.equal(values.host_id,host.id);
+            assert.equal(values.request_id,state.requests[0].id);
+            assert.equal(values.shipment_id,state.shipments[0].id);
+            assert.deepEqual(Object.keys(values).sort(),['host_id','request_id','sender_id','shipment_id']);
+            state.receipts.unshift({...values,id:'receipt-'+state.receipts.length,
+              sender_name:courier.name,host_name:host.name,created_at:new Date().toISOString(),status:'pending'});
+          }else if(table==='parcel_approvals'){
             assert.equal(values.retailer_id,store.id);
             state.approval={...values,recipient_id:id,retailer_name:store.name,
               code:'test-once',expires_at:new Date(Date.now()+1800000).toISOString()};
@@ -61,7 +71,13 @@ function client(id,org){
           return {data:null};
         }
         const updated=data.filter(matches);
-        if(table==='shipments'){
+        if(table==='locker_receipts'){
+          assert.equal(org,host);
+          assert.deepEqual(Object.keys(values),['status']);
+          assert.ok(filters.some(([k,v])=>k==='host_id'&&v===host.id));
+          assert.ok(filters.some(([k,v])=>k==='status'&&v==='pending'));
+          for(const row of updated)row.fee_cents=values.status==='confirmed'?120:0;
+        }else if(table==='shipments'){
           assert.equal(org,store);
           assert.equal(values.courier_id,courier.id);
         }else{
@@ -108,6 +124,7 @@ async function run(){
   textarea(recipient).value='Reception after 3 pm';
   await submit(recipient,'shipments');
   assert.equal(state.requests[0].instruction,'Reception after 3 pm');
+  assert.equal(state.requests[0].allow_partner_locker,false);
   recipient.ids.shipments.find('Waiting for the store to assign a courier.');
   textarea(secondTab).value='Duplicate';
   await submit(secondTab,'shipments');
@@ -133,10 +150,50 @@ async function run(){
     c.ids.requests.find('ABC · rejected');
     assert.ok(!c.ids.requests.all.some(x=>x.textContent===preference));
   }
+  assert.ok(!driver.ids.lockers.all.some(x=>x.tag==='form'));
+  textarea(recipient).value='Use the agreed partner locker';
+  const permission=recipient.ids.shipments.all.find(x=>x.type==='checkbox');
+  assert.equal(permission.checked,false);
+  permission.checked=true;
+  await submit(recipient,'shipments');
+  assert.equal(state.requests[0].allow_partner_locker,true);
+  await driver.refresh();
+  assert.ok(!driver.ids.lockers.all.some(x=>x.tag==='form'));
+  await driver.ids.requests.find('Accept').onclick();
+  await submit(driver,'lockers',{shipment_id:'shipment',host_id:courier.id});
+  assert.equal(state.receipts.length,0);
+  const partner=client('locker-agent',host);
+  const unrelated=client('third-courier',{...courier,id:'unrelated'});
+  const send=()=>submit(driver,'lockers',{shipment_id:'shipment',host_id:host.id});
+  await send();
+  assert.equal(state.receipts.length,1);
+  assert.ok(!driver.ids.lockers.all.some(x=>x.tag==='form'||x.textContent==='Confirm receipt'));
+  await partner.refresh();await unrelated.refresh();
+  partner.ids.requests.find('No delivery requests yet.');
+  partner.ids.shipments.find('No shipments assigned yet.');
+  unrelated.ids.lockers.find('No locker receipts yet.');
+  assert.ok(!partner.ids.lockers.all.some(x=>x.textContent.includes('Use the agreed partner locker')));
+  await partner.ids.lockers.find('Decline receipt').onclick();
+  assert.equal(state.receipts[0].status,'declined');
+  await driver.refresh();
+  await send();
+  assert.equal(state.receipts.length,2);
+  await partner.refresh();
+  await partner.ids.lockers.find('Confirm receipt').onclick();
+  assert.equal(state.receipts[0].status,'confirmed');
+  await driver.refresh();
+  for(const c of [driver,partner]){
+    c.ids.lockers.find('Simulated service fee · €1.20');
+    assert.ok(!c.ids.lockers.all.some(x=>x.tag==='form'||x.textContent==='Confirm receipt'));
+  }
+  for(const c of [recipient,retailer]){
+    await c.refresh();
+    assert.equal(c.ids.lockers.children.length,0);
+  }
   await other.refresh();
   other.ids.shipments.find('No shipments assigned yet.');
   other.ids.requests.find('No delivery requests yet.');
   assert.deepEqual(errors,[]);
-  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance and unrelated recipient');
+  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance, unrelated recipient, partner permission, host isolation, decline, retry and simulated fee');
 }
 run().catch(e=>{console.error(e);process.exitCode=1});
