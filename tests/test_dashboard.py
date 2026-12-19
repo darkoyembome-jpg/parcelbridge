@@ -118,6 +118,7 @@ with sync_playwright() as pw:
     page.evaluate('window.empty=true')
     click('Accept')
     expect('No change. Check the latest request status.')
+    page.evaluate('window.empty=false')
     page.evaluate("login('retailer',false)")
     expect('Business verification pending')
     absent('#requests')
