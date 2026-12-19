@@ -177,7 +177,7 @@ select set_config('fixture.level','aal2',true);
 select expect((select count(*)=1 from shipments) and not exists(select from notification_inbox),'MFA administrator scope');
 insert into pilot_invoice_tests(retailer_id) values(fixture_id(12));
 select expect((select status='draft' and amount_cents=9900 from pilot_invoice_tests),'fixed test price');
-do $ begin
+do $$ begin
   begin
     update pilot_invoice_tests set status='paid_test';
     raise exception 'Unexpected transition';
@@ -188,7 +188,7 @@ do $ begin
     raise exception 'Duplicate draft';
   exception when unique_violation then null;
   end;
-end $;
+end $$;
 select set_config('fixture.uid',fixture_id(2)::text,true);
 select expect(not exists(select from pilot_invoice_tests),'draft private to admin');
 select set_config('fixture.uid',fixture_id(7)::text,true);
