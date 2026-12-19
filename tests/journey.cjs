@@ -27,6 +27,21 @@ function client(id,org){
         }
       };
       function execute(){
+        if(table==='retailer_request_metrics'){
+          assert.equal(org.kind,'retailer');
+          const {retailer_id,period_key}=Object.fromEntries(filters);
+          assert.equal(retailer_id,org.id);
+          const shipments=state.shipments.filter(s=>s.retailer_id===org.id);
+          const requests=state.requests.filter(r=>shipments.some(s=>s.id===r.shipment_id));
+          if(!requests.length||period_key==='2026-11')return {data:null};
+          const count=status=>requests.filter(r=>r.status===status).length;
+          const accepted=count('accepted'),rejected=count('rejected'),timed=accepted+rejected;
+          const pending=count('pending');
+          return {data:{retailer_id:state.wrongStore?'other':org.id,period_key,total:requests.length,
+            parcels:new Set(requests.map(r=>r.shipment_id)).size,pending,
+            unassigned:shipments[0].courier_id?0:pending,withdrawn:count('withdrawn'),
+            accepted,rejected,timed,median_seconds:timed?180:null}};
+        }
         if(table==='locker_statements'){
           assert.equal(org.kind,'courier');
           const {courier_id,period_key}=Object.fromEntries(filters);
@@ -145,6 +160,10 @@ async function run(){
   assert.match(secondTab.ids.message.textContent,/already a pending/);
   assert.equal(state.requests.length,1);
   await retailer.refresh();
+  await retailer.flush();
+  retailer.ids.metrics.find('No decisions');
+  retailer.ids.metrics.find('No data');
+  retailer.ids.metrics.find('0 with a courier · 1 unassigned');
   retailer.ids.shipments.find('Assign a courier to review this request.');
   await submit(retailer,'shipments',{courier_id:'partner'});
   await driver.refresh();
@@ -164,6 +183,27 @@ async function run(){
     c.ids.requests.find('ABC · rejected');
     assert.ok(!c.ids.requests.all.some(x=>x.textContent===preference));
   }
+  await retailer.flush();
+  retailer.ids.metrics.find('50.0%');
+  retailer.ids.metrics.find('3 min');
+  retailer.ids.metrics.find('1 parcel');
+  retailer.ids.metrics.find('1 accepted · 1 rejected');
+  assert.equal(recipient.ids.metrics.children.length,0);
+  assert.equal(driver.ids.metrics.children.length,0);
+  const secondStore=client('another-shop',{...store,id:'other-store'});
+  await secondStore.flush();
+  secondStore.ids.metrics.find('No delivery changes requested in this period.');
+  const filter=retailer.ids.metrics.all.find(x=>x.type==='month');
+  filter.value='2026-11';
+  await filter.onchange();
+  retailer.ids.metrics.find('No delivery changes requested in this period.');
+  assert.ok(!retailer.ids.metrics.all.some(x=>x.textContent==='50.0%'));
+  state.wrongStore=true;
+  await retailer.ids.metrics.find('All time').onclick();
+  retailer.ids.metrics.find('Delivery metrics unavailable. Refresh the workspace to retry.');
+  state.wrongStore=false;
+  await retailer.ids.metrics.find('All time').onclick();
+  retailer.ids.metrics.find('50.0%');
   assert.ok(!driver.ids.lockers.all.some(x=>x.tag==='form'));
   textarea(recipient).value='Use the agreed partner locker';
   const permission=recipient.ids.shipments.all.find(x=>x.type==='checkbox');
@@ -234,6 +274,6 @@ async function run(){
   other.ids.shipments.find('No shipments assigned yet.');
   other.ids.requests.find('No delivery requests yet.');
   assert.deepEqual(errors,[]);
-  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance, unrelated recipient, partner permission, host isolation, decline, retry, fee, monthly statements and wrong-account rejection');
+  console.log('PASS simulated full journey, reference mismatch, replay, draft privacy, duplicate submission, courier assignment, rejection, revision, acceptance, unrelated recipient, partner permission, host isolation, decline, retry, fee, monthly statements, retailer metrics, empty periods and wrong-account rejection');
 }
 run().catch(e=>{console.error(e);process.exitCode=1});
