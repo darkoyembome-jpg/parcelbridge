@@ -162,6 +162,38 @@ with sync_playwright() as pw:
     expect('Account access')
     assert not page.locator('#requests').inner_text()
     assert not page.locator('#profile input').input_value()
+    with page.expect_navigation():
+        page.locator('#switchLanguage').click()
+    expect('Kontozugang')
+    assert page.locator('html').get_attribute('lang')=='de'
+    login('recipient')
+    expect('Meine Pakete')
+    expect('TEST-101 · ausstehend')
+    expect('Leave at front desk')
+    expect('Paket verknüpfen')
+    assert page.locator('#profile input').input_value()=='Test Person'
+    click('Anfrage zurückziehen')
+    expect('Anfrage zurückgezogen.')
+    login('retailer')
+    expect('Händlerübersicht')
+    expect('Sendung erstellen')
+    expect('Fictional store · Händler')
+    login('courier')
+    expect('Zustellübersicht')
+    expect('Belege für Partnerstationen')
+    click('Annehmen')
+    expect('Anfrage angenommen.')
+    page.evaluate("window.level='aal1';login('admin')")
+    expect('Authenticator einrichten oder bestätigen')
+    absent('#adminBusinesses')
+    page.evaluate("window.level='aal2';login('admin')")
+    expect('Unternehmen registrieren')
+    expect('Manueller Rechnungstest')
+    click('Abmelden')
+    with page.expect_navigation():
+        page.locator('#switchLanguage').click()
+    expect('Account access')
+    assert page.locator('html').get_attribute('lang')=='en'
     assert not errors,errors
     print(f'PASS {width}px role isolation, MFA controls, assignment, withdrawal, rejection, stale write, failed refresh, logout')
     browser.close()
